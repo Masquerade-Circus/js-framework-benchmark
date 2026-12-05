@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    // enable latest features of TypeScript
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": ["node"],
+    "module": "nodenext",
+    "target": "esnext",
+
+    "moduleResolution": "nodenext",
+    "noEmit": true,
+    "moduleDetection": "force",
+
+    "jsx": "react-jsx", // Support JSX syntax
+    "jsxImportSource": "kumodom",
+    "allowJs": true, // Allow JavaScript files to be compiled
+    "esModuleInterop": true, // Enable compatibility with CommonJS modules
+
+    // Best practices
+    "strict": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "allowSyntheticDefaultImports": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+
+    "rootDir": ".",
+    "paths": {
+      "@kumodom/*": ["./src/*"],
+      "kumodom/jsx-runtime": ["./src/jsx-runtime.ts"],
+      "kumodom/compiler-runtime": ["./src/kumodom.ts"]
+    }
+  },
+  "include": ["src/**/*", "tests/*.tsx", "build.mts"],
+  "exclude": ["node_modules", "dist"]
+}

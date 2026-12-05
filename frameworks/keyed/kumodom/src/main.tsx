@@ -1,0 +1,66 @@
+import { mount } from "./kumodom";
+import { store } from "./store";
+
+type Row = Readonly<(typeof store.data)[number]>;
+
+function Button({ id, text, onclick }: { id: string; text: string; onclick: () => void }) {
+  return (
+    <div class="col-sm-6 smallpad">
+      <button type="button" class="btn btn-primary btn-block" id={id} onclick={onclick}>
+        {text}
+      </button>
+    </div>
+  );
+}
+
+function App() {
+  return (
+    <div id="main">
+      <div class="container">
+        <div class="jumbotron" k-keep>
+          <div class="row">
+            <div class="col-md-6">
+              <h1>KumoDOM-"keyed"</h1>
+            </div>
+            <div class="col-md-6">
+              <div class="row">
+                <Button id="run" text="Create 1,000 rows" onclick={() => store.run()} />
+                <Button id="runlots" text="Create 10,000 rows" onclick={() => store.runLots()} />
+                <Button id="add" text="Append 1,000 rows" onclick={() => store.add()} />
+                <Button id="update" text="Update every 10th row" onclick={() => store.update()} />
+                <Button id="clear" text="Clear" onclick={() => store.clear()} />
+                <Button id="swaprows" text="Swap Rows" onclick={() => store.swapRows()} />
+              </div>
+            </div>
+          </div>
+        </div>
+        <table class="table table-hover table-striped test-data">
+          <tbody id="tbody" k-for={store.data}>
+            {(row: Row) => {
+              const className = row.id === store.selected ? "danger" : "";
+              return (
+                <tr k-keep={`${row.label}${className}`} key={row.id} class={className}>
+                  <td k-keep={row.id} class="col-md-1">
+                    {row.id}
+                  </td>
+                  <td k-keep={row.label} class="col-md-4" onclick={() => store.select(row.id)}>
+                    <a>{row.label}</a>
+                  </td>
+                  <td k-keep={row.id} class="col-md-1" onclick={() => store.delete(row.id)}>
+                    <a k-keep>
+                      <span class="glyphicon glyphicon-remove" aria-hidden="true"></span>
+                    </a>
+                  </td>
+                  <td k-keep class="col-md-6"></td>
+                </tr>
+              );
+            }}
+          </tbody>
+        </table>
+        <span class="preloadicon glyphicon glyphicon-remove" aria-hidden="true"></span>
+      </div>
+    </div>
+  );
+}
+
+mount("body", App);

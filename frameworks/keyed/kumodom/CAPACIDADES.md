@@ -1,0 +1,176 @@
+# Capacidades y operaciones de KumoDOM
+
+Este documento distingue la API del núcleo y las propuestas de diseño. KumoDOM transforma JSX en DOM, conserva las instancias que siguen declaradas y aplica los cambios que conoce. La aplicación decide qué datos cambian. El motor decide cómo reflejarlos. El estado no necesita conocer KumoDOM.
+
+[`mount`](src/kumodom.ts) y el [runtime JSX](src/jsx-runtime.ts) implementan el núcleo autorizado. Los diagramas conservan el diseño, incluidas operaciones que todavía carecen de API aprobada. No representan resultados de rendimiento.
+
+[Panorama del ciclo de una instancia](tmp/x-robot/kd-panorama.html) · [SVG](tmp/x-robot/kd-panorama.svg) · [Mermaid](tmp/x-robot/kd-panorama.mmd) · [PlantUML](tmp/x-robot/kd-panorama.puml) · [JSON](tmp/x-robot/kd-panorama.json)
+
+Los diagramas muestran los flujos generales de diseño. Las referencias al ciclo de vida de `ref` en esos diagramas son antecedentes. La decisión vigente sobre referencias al DOM está en [directivas personalizadas](#objetivo-directivas-personalizadas). La sección de [optimización interna](#optimizacion-interna-del-motor) precisa cuándo una ruta especializada puede omitir pasos de esos flujos.
+
+<a id="alcance-y-api"></a>
+
+## Alcance y API
+
+KumoDOM es un framework declarativo de JSX/TSX para el DOM. La aplicación declara la vista y modifica sus datos. El motor monta la vista, conserva la identidad por clave y dirige las actualizaciones. La tabla describe el núcleo implementado.
+
+| API o herramienta | Comportamiento |
+| --- | --- |
+| `mount(destino, App)` | Montar el componente raíz en un selector CSS o un elemento del DOM. Devuelve el objeto que representa ese montaje. |
+| `app.update()` | Revisar el montaje sin argumentos cuando la aplicación cambia datos fuera de un callback JSX, por ejemplo, al recibir una respuesta de red. |
+| Eventos JSX, como `onclick` | [Delegar el manejo al destino de `mount`](#eventos-delegados). KumoDOM ejecuta los callbacks síncronos declarados y actualiza el montaje al finalizar el despacho, en el mismo turno. |
+| `key` | Identificar una instancia por clave, tipo y ámbito de hermanos. Al reordenar, se mueven los mismos nodos. La clave no se escribe en el DOM. |
+| `k-for={colección}` | Declarar una región repetida. La función hija produce la vista con clave de cada entrada. |
+| Expresiones JSX | Enlazar datos con texto, atributos, clases y propiedades. Por ejemplo, `{row.label}` no requiere declarar `k-link`. |
+
+El motor contempla creación de nodos, montaje, actualización de propiedades y condiciones, y desmontaje con limpieza de recursos. El nombre y la firma de un método público de desmontaje siguen abiertos. Los componentes anidados, fragmentos, formularios, SVG y diagnósticos forman parte del [diseño para una v1 de uso general](#v1-de-uso-general).
+
+Las [tres ideas aprobadas para implementación](VIABILIDAD-DEL-MOTOR.md) son la separación de identidad, orden y almacenamiento (#6), la emisión de diferencias compiladas (#1) y el índice inverso plano de dependencias por regiones (#3). La reconciliación por clave cubre los casos en que el compilador no puede demostrar el cambio completo. `jsx` y `jsxs` son entradas del runtime genérico. La aplicación no tiene que llamarlas.
+
+La [ruta de compilación elegida](COMPILACION-Y-VISTA.md#herramientas-de-compilacion) usa un plugin de esbuild con `oxc-parser` para transformar el TSX antes de transpilarlo. esbuild empaqueta y minifica. `tsc --noEmit` comprueba tipos por separado. `Bun.build` y `Bun.Transpiler` quedan como alternativa futura.
+
+La aplicación puede usar su propio estado sin `linkState()`. Los métodos del Store del benchmark pertenecen a esa aplicación. Los avisos y rangos de v3, como `updateRange`, son antecedentes de rutas internas, no métodos públicos de KumoDOM. La [extensión mediante directivas personalizadas](#objetivo-directivas-personalizadas) se mantiene como objetivo con una API aún abierta.
+
+<a id="eventos-delegados"></a>
+
+### Eventos delegados al destino del montaje
+
+KumoDOM registra los listeners delegados en el elemento que recibe el montaje. Si la aplicación llama a `mount("body", App)`, el destino de la delegación es `body`. Cuando un evento declarado en JSX llega a ese destino por propagación, el motor despacha los callbacks registrados en su recorrido. El tratamiento de los eventos que no llegan al destino queda por definir.
+
+En los elementos DOM, declara los callbacks con el prefijo `on` y el nombre nativo del evento en minúsculas, por ejemplo, `onclick={guardar}` u `oninput={editar}`. Los nombres como `onClick` y `onInput` son antipatrones en KumoDOM. El framework no los traduce a eventos ni los escribe como código inline. Esta regla aplica tanto al JSX compilado como al genérico.
+
+El registro de un callback en un nodo y el listener nativo en el destino tienen ciclos de vida distintos. Cambiar o quitar un callback ajusta su registro, y retirar el último callback de un tipo elimina su listener. El desmontaje público de la raíz sigue abierto.
+
+## Núcleo
+
+### 1. JSX, creación y montaje
+
+Crear e insertar son operaciones distintas. El descriptor JSX todavía no posee DOM. La instancia montada posee un nodo o rango y registra sus enlaces. El padre y el ancla delimitan dónde puede escribir el motor.
+
+| Operación | Ruta propuesta | Diagramas |
+| --- | --- | --- |
+| Interpretar JSX | Distinguir elementos nativos, componentes y fragmentos admitidos. Separar `key` de las props que llegan al DOM. | [HTML](tmp/x-robot/kd-jsx.html) · [SVG](tmp/x-robot/kd-jsx.svg) · [Mermaid](tmp/x-robot/kd-jsx.mmd) · [PlantUML](tmp/x-robot/kd-jsx.puml) · [JSON](tmp/x-robot/kd-jsx.json) |
+| Normalizar hijos | Conservar texto y números, incluido `0`. Omitir `null`, `undefined` y booleanos según la política propuesta. Recorrer colecciones en orden sin perder sus ámbitos. Diagnosticar tipos no admitidos. | [HTML](tmp/x-robot/kd-normalizar-hijos.html) · [SVG](tmp/x-robot/kd-normalizar-hijos.svg) · [Mermaid](tmp/x-robot/kd-normalizar-hijos.mmd) · [PlantUML](tmp/x-robot/kd-normalizar-hijos.puml) · [JSON](tmp/x-robot/kd-normalizar-hijos.json) |
+| Crear un nodo | Usar el constructor nativo o una plantilla compilada compatible. Cada instancia requiere sus propios nodos. La elección entre código de creación y clonación se mide con la misma vista. | [HTML](tmp/x-robot/kd-crear-nodo.html) · [SVG](tmp/x-robot/kd-crear-nodo.svg) · [Mermaid](tmp/x-robot/kd-crear-nodo.mmd) · [PlantUML](tmp/x-robot/kd-crear-nodo.puml) · [JSON](tmp/x-robot/kd-crear-nodo.json) |
+| Montar una raíz | Resolver el destino una vez, definir el rango propio y conservar el DOM ajeno. Como política inicial, rechazar un destino ausente o un montaje repetido sobre el mismo ámbito. | [HTML](tmp/x-robot/kd-montar-raiz.html) · [SVG](tmp/x-robot/kd-montar-raiz.svg) · [Mermaid](tmp/x-robot/kd-montar-raiz.mmd) · [PlantUML](tmp/x-robot/kd-montar-raiz.puml) · [JSON](tmp/x-robot/kd-montar-raiz.json) |
+| Montar un subárbol | Preparar props y enlaces con el estado final e insertar en su ubicación. Una fila nueva inicializa su clase de selección al montarse. | [HTML](tmp/x-robot/kd-montar-subarbol.html) · [SVG](tmp/x-robot/kd-montar-subarbol.svg) · [Mermaid](tmp/x-robot/kd-montar-subarbol.mmd) · [PlantUML](tmp/x-robot/kd-montar-subarbol.puml) · [JSON](tmp/x-robot/kd-montar-subarbol.json) |
+| Compilar bloques JSX | Emitir escritores para puntos dinámicos conocidos. Usar el runtime genérico cuando la forma no sea demostrable. JSX, TypeScript y el build deben conservar el mismo contrato en ambas rutas. | [HTML](tmp/x-robot/kd-compilar.html) · [SVG](tmp/x-robot/kd-compilar.svg) · [Mermaid](tmp/x-robot/kd-compilar.mmd) · [PlantUML](tmp/x-robot/kd-compilar.puml) · [JSON](tmp/x-robot/kd-compilar.json) |
+
+### 2. Propiedades y enlaces
+
+Cada enlace usa el escritor adecuado. Si la ruta necesita deduplicar escrituras, el enlace conserva el último valor efectivo aplicado o lo obtiene de una fuente equivalente. Los controles de formulario pueden requerir observar el estado actual del navegador. La identidad de un objeto mutable de props no prueba que sus valores sigan iguales.
+
+| Operación | Ruta propuesta | Diagramas |
+| --- | --- | --- |
+| Agregar una propiedad | Instalar solo el efecto nuevo. Un valor ausente no crea un atributo ni un listener. | [HTML](tmp/x-robot/kd-agregar-propiedad.html) · [SVG](tmp/x-robot/kd-agregar-propiedad.svg) · [Mermaid](tmp/x-robot/kd-agregar-propiedad.mmd) · [PlantUML](tmp/x-robot/kd-agregar-propiedad.puml) · [JSON](tmp/x-robot/kd-agregar-propiedad.json) |
+| Actualizar una propiedad | Escribir directamente si ya consta el cambio efectivo. En otro caso, comparar primero. Conservar el nodo y sus propiedades ajenas al cambio. | [HTML](tmp/x-robot/kd-actualizar-propiedad.html) · [SVG](tmp/x-robot/kd-actualizar-propiedad.svg) · [Mermaid](tmp/x-robot/kd-actualizar-propiedad.mmd) · [PlantUML](tmp/x-robot/kd-actualizar-propiedad.puml) · [JSON](tmp/x-robot/kd-actualizar-propiedad.json) |
+| Quitar una propiedad | Deshacer el efecto anterior según su tipo. Una prop omitida también puede requerir limpieza. Un efecto que el motor no puso queda intacto. | [HTML](tmp/x-robot/kd-quitar-propiedad.html) · [SVG](tmp/x-robot/kd-quitar-propiedad.svg) · [Mermaid](tmp/x-robot/kd-quitar-propiedad.mmd) · [PlantUML](tmp/x-robot/kd-quitar-propiedad.puml) · [JSON](tmp/x-robot/kd-quitar-propiedad.json) |
+| Aplicar atributos | Manejar atributos ordinarios, booleanos por presencia, `aria-*` y `data-*`. `disabled={false}` retira `disabled`. `aria-hidden={false}` expresa el texto `"false"`. | [HTML](tmp/x-robot/kd-atributos.html) · [SVG](tmp/x-robot/kd-atributos.svg) · [Mermaid](tmp/x-robot/kd-atributos.mmd) · [PlantUML](tmp/x-robot/kd-atributos.puml) · [JSON](tmp/x-robot/kd-atributos.json) |
+| Aplicar una propiedad viva | Escribir `value`, `checked` o `selected` donde corresponde. Al soltar el control, aplicar la política del campo. Quitar el atributo no equivale a cambiar la propiedad viva. | [HTML](tmp/x-robot/kd-propiedad-viva.html) · [SVG](tmp/x-robot/kd-propiedad-viva.svg) · [Mermaid](tmp/x-robot/kd-propiedad-viva.mmd) · [PlantUML](tmp/x-robot/kd-propiedad-viva.puml) · [JSON](tmp/x-robot/kd-propiedad-viva.json) |
+| Cambiar clases | Aplicar un token conocido, como `danger`, sin tocar los demás. Si la vista controla toda la cadena, comparar y aplicar el valor completo. | [HTML](tmp/x-robot/kd-clases.html) · [SVG](tmp/x-robot/kd-clases.svg) · [Mermaid](tmp/x-robot/kd-clases.mmd) · [PlantUML](tmp/x-robot/kd-clases.puml) · [JSON](tmp/x-robot/kd-clases.json) |
+| Cambiar estilos | Escribir solo la declaración conocida y retirar las que desaparezcan. Si se admite un objeto, definir unidades y propiedades personalizadas. Comparar valores, no la identidad de un objeto mutable. | [HTML](tmp/x-robot/kd-estilos.html) · [SVG](tmp/x-robot/kd-estilos.svg) · [Mermaid](tmp/x-robot/kd-estilos.mmd) · [PlantUML](tmp/x-robot/kd-estilos.puml) · [JSON](tmp/x-robot/kd-estilos.json) |
+| Registrar, actualizar o quitar eventos | Asociar el callback al nodo y reutilizar el listener [delegado en el destino](#eventos-delegados) mientras sea compatible. | Esquema previo de registro: [HTML](tmp/x-robot/kd-eventos.html) · [SVG](tmp/x-robot/kd-eventos.svg) · [Mermaid](tmp/x-robot/kd-eventos.mmd) · [PlantUML](tmp/x-robot/kd-eventos.puml) · [JSON](tmp/x-robot/kd-eventos.json) |
+| Actualizar un nodo específico | `k-link` apunta al nodo y a su escritor. Cambiar solo ese texto, atributo o propiedad si la instancia sigue vigente y el valor efectivo difiere. | [HTML](tmp/x-robot/kd-actualizar-enlace.html) · [SVG](tmp/x-robot/kd-actualizar-enlace.svg) · [Mermaid](tmp/x-robot/kd-actualizar-enlace.mmd) · [PlantUML](tmp/x-robot/kd-actualizar-enlace.puml) · [JSON](tmp/x-robot/kd-actualizar-enlace.json) |
+| Renderizar texto | Crear un `Text` o actualizar su valor. Conservar el nodo ante texto equivalente. Los valores dinámicos de texto nunca se interpretan como HTML. | [HTML](tmp/x-robot/kd-texto.html) · [SVG](tmp/x-robot/kd-texto.svg) · [Mermaid](tmp/x-robot/kd-texto.mmd) · [PlantUML](tmp/x-robot/kd-texto.puml) · [JSON](tmp/x-robot/kd-texto.json) |
+
+### 3. Estructura, claves y listas
+
+La identidad de una instancia con clave depende de **clave, tipo y ámbito de hermanos**. `key` también sirve fuera de una lista. Una instancia desmontada no se recupera por repetir su clave. Las listas sin claves pueden usar posición. La mezcla de hijos con y sin clave requiere un contrato explícito antes de admitirse.
+
+| Operación | Ruta propuesta | Diagramas |
+| --- | --- | --- |
+| Insertar hijos | Preparar solo las instancias nuevas e insertarlas al principio, entre hermanos o al final con un ancla válida. | [HTML](tmp/x-robot/kd-insertar-hijos.html) · [SVG](tmp/x-robot/kd-insertar-hijos.svg) · [Mermaid](tmp/x-robot/kd-insertar-hijos.mmd) · [PlantUML](tmp/x-robot/kd-insertar-hijos.puml) · [JSON](tmp/x-robot/kd-insertar-hijos.json) |
+| Retirar hijos | Desmontar únicamente el rango objetivo. Vaciar el padre en bloque solo si la operación retira todos sus hijos y el motor los controla. | [HTML](tmp/x-robot/kd-retirar-hijos.html) · [SVG](tmp/x-robot/kd-retirar-hijos.svg) · [Mermaid](tmp/x-robot/kd-retirar-hijos.mmd) · [PlantUML](tmp/x-robot/kd-retirar-hijos.puml) · [JSON](tmp/x-robot/kd-retirar-hijos.json) |
+| Reemplazar un subárbol | Guardar un ancla estable. Desmontar y remontar cuando cambia la identidad. Si sigue siendo compatible, actualizar en sitio. | [HTML](tmp/x-robot/kd-reemplazar-subarbol.html) · [SVG](tmp/x-robot/kd-reemplazar-subarbol.svg) · [Mermaid](tmp/x-robot/kd-reemplazar-subarbol.mmd) · [PlantUML](tmp/x-robot/kd-reemplazar-subarbol.puml) · [JSON](tmp/x-robot/kd-reemplazar-subarbol.json) |
+| Actualizar una condición | Conservar las ramas compatibles. Montar al pasar de vacío a vista, desmontar en sentido inverso y reemplazar ramas incompatibles. | [HTML](tmp/x-robot/kd-actualizar-condicion.html) · [SVG](tmp/x-robot/kd-actualizar-condicion.svg) · [Mermaid](tmp/x-robot/kd-actualizar-condicion.mmd) · [PlantUML](tmp/x-robot/kd-actualizar-condicion.puml) · [JSON](tmp/x-robot/kd-actualizar-condicion.json) |
+| Resolver `key` | Buscar dentro del ámbito de hermanos, diagnosticar duplicados y retener instancias compatibles. El metadato `key` nunca se escribe como atributo. | [HTML](tmp/x-robot/kd-resolver-key.html) · [SVG](tmp/x-robot/kd-resolver-key.svg) · [Mermaid](tmp/x-robot/kd-resolver-key.mmd) · [PlantUML](tmp/x-robot/kd-resolver-key.puml) · [JSON](tmp/x-robot/kd-resolver-key.json) |
+| Mover hijos | Omitir posiciones ya correctas. Para hijos existentes del mismo padre, preferir `moveBefore()`. `insertBefore()` conserva la identidad del nodo sin la misma garantía de foco. | [HTML](tmp/x-robot/kd-mover-hijos.html) · [SVG](tmp/x-robot/kd-mover-hijos.svg) · [Mermaid](tmp/x-robot/kd-mover-hijos.mmd) · [PlantUML](tmp/x-robot/kd-mover-hijos.puml) · [JSON](tmp/x-robot/kd-mover-hijos.json) |
+| Aplicar un cambio conocido | `k-for` usa `insert`, `remove`, `swap`, `updateRange` o `reset` si el aviso describe el cambio completo y vigente. `reset` se reserva para vacío o reemplazo sin claves compartidas. | [HTML](tmp/x-robot/kd-cambio-lista.html) · [SVG](tmp/x-robot/kd-cambio-lista.svg) · [Mermaid](tmp/x-robot/kd-cambio-lista.mmd) · [PlantUML](tmp/x-robot/kd-cambio-lista.puml) · [JSON](tmp/x-robot/kd-cambio-lista.json) |
+| Reconciliar una lista | Si solo llega el estado final, determinar orden, altas, bajas y valores efectivos. Leer el valor actual aunque se reutilicen el array y el objeto de fila. | [HTML](tmp/x-robot/kd-reconciliar-lista.html) · [SVG](tmp/x-robot/kd-reconciliar-lista.svg) · [Mermaid](tmp/x-robot/kd-reconciliar-lista.mmd) · [PlantUML](tmp/x-robot/kd-reconciliar-lista.puml) · [JSON](tmp/x-robot/kd-reconciliar-lista.json) |
+| Actualizar enlaces posicionales | Reevaluar los enlaces afectados que leen posición o longitud. Si una fila no lee su posición, moverla no requiere reevaluar esos enlaces. | [HTML](tmp/x-robot/kd-enlaces-posicionales.html) · [SVG](tmp/x-robot/kd-enlaces-posicionales.svg) · [Mermaid](tmp/x-robot/kd-enlaces-posicionales.mmd) · [PlantUML](tmp/x-robot/kd-enlaces-posicionales.puml) · [JSON](tmp/x-robot/kd-enlaces-posicionales.json) |
+
+### 4. Sincronización y desmontaje
+
+La [vista acordada](COMPILACION-Y-VISTA.md#vista-del-benchmark) deja la actualización al motor tras el callback síncrono. Los avisos y rangos de los diagramas v3 ilustran información interna para elegir una ruta, no argumentos que deba declarar la aplicación.
+
+| Operación | Ruta propuesta | Diagramas |
+| --- | --- | --- |
+| Sincronizar una acción | Consumir `data`, selección final y aviso en la misma llamada. Usar `data[i].id` para resolver un rango en el orden vigente. Si no se garantiza esa vigencia, reconciliar el último estado estable. | [HTML](tmp/x-robot/kd-sincronizar.html) · [SVG](tmp/x-robot/kd-sincronizar.svg) · [Mermaid](tmp/x-robot/kd-sincronizar.mmd) · [PlantUML](tmp/x-robot/kd-sincronizar.puml) · [JSON](tmp/x-robot/kd-sincronizar.json) |
+| Propagar selección | Inicializar instancias nuevas con el ID final. Entre las retenidas, cambiar como máximo la anterior y la nueva. Si el ID no cambia, no escribir clases. | [HTML](tmp/x-robot/kd-seleccion.html) · [SVG](tmp/x-robot/kd-seleccion.svg) · [Mermaid](tmp/x-robot/kd-seleccion.mmd) · [PlantUML](tmp/x-robot/kd-seleccion.puml) · [JSON](tmp/x-robot/kd-seleccion.json) |
+| Desmontar una instancia o raíz | Invalidar actualizaciones, liberar listeners y suscripciones, limpiar el índice y retirar el DOM propio. Repetir el desmontaje no repite la limpieza. | [HTML](tmp/x-robot/kd-desmontar.html) · [SVG](tmp/x-robot/kd-desmontar.svg) · [Mermaid](tmp/x-robot/kd-desmontar.mmd) · [PlantUML](tmp/x-robot/kd-desmontar.puml) · [JSON](tmp/x-robot/kd-desmontar.json) |
+| Descartar avisos tardíos | Verificar la instancia de montaje antes de escribir. La misma clave puede haber sido usada por otra instancia que no debe recibir el aviso anterior. | [HTML](tmp/x-robot/kd-aviso-tardio.html) · [SVG](tmp/x-robot/kd-aviso-tardio.svg) · [Mermaid](tmp/x-robot/kd-aviso-tardio.mmd) · [PlantUML](tmp/x-robot/kd-aviso-tardio.puml) · [JSON](tmp/x-robot/kd-aviso-tardio.json) |
+
+<a id="v1-de-uso-general"></a>
+
+## Extensiones para una v1 de uso general
+
+Estas operaciones completan el contrato de un motor de interfaz general. El benchmark no exige toda esta superficie para ejecutar sus ocho acciones.
+
+| Operación | Ruta propuesta | Diagramas |
+| --- | --- | --- |
+| Actualizar un componente | Admitir componentes anidados, props e hijos, incluidas entradas retiradas. Conservar la instancia compatible. Una salida vacía también puede tener identidad. | [HTML](tmp/x-robot/kd-componentes.html) · [SVG](tmp/x-robot/kd-componentes.svg) · [Mermaid](tmp/x-robot/kd-componentes.mmd) · [PlantUML](tmp/x-robot/kd-componentes.puml) · [JSON](tmp/x-robot/kd-componentes.json) |
+| Insertar o mover un fragmento | Representar varios hijos como un rango sin un elemento envolvente. Insertar, mover y retirar el rango respetando el orden y la identidad de cada nodo. | [HTML](tmp/x-robot/kd-fragmentos.html) · [SVG](tmp/x-robot/kd-fragmentos.svg) · [Mermaid](tmp/x-robot/kd-fragmentos.mmd) · [PlantUML](tmp/x-robot/kd-fragmentos.puml) · [JSON](tmp/x-robot/kd-fragmentos.json) |
+| Actualizar formularios | Separar valor inicial, edición del navegador y valor controlado. Respetar `input`, `change`, selección de texto y composición de teclado según el contrato del control. | [HTML](tmp/x-robot/kd-formularios.html) · [SVG](tmp/x-robot/kd-formularios.svg) · [Mermaid](tmp/x-robot/kd-formularios.mmd) · [PlantUML](tmp/x-robot/kd-formularios.puml) · [JSON](tmp/x-robot/kd-formularios.json) |
+| Crear y actualizar SVG | Resolver el namespace en el ámbito de inserción, incluido `foreignObject`. Mantener el nombre correcto de atributos como `viewBox`. | [HTML](tmp/x-robot/kd-svg.html) · [SVG](tmp/x-robot/kd-svg.svg) · [Mermaid](tmp/x-robot/kd-svg.mmd) · [PlantUML](tmp/x-robot/kd-svg.puml) · [JSON](tmp/x-robot/kd-svg.json) |
+| Validar y diagnosticar | Identificar destinos inválidos, tipos no admitidos y claves duplicadas en su ámbito. Evitar diagnósticos costosos dentro del tramo de escritura cuando sea posible. Documentar límites del respaldo de cada API. | [HTML](tmp/x-robot/kd-diagnosticos.html) · [SVG](tmp/x-robot/kd-diagnosticos.svg) · [Mermaid](tmp/x-robot/kd-diagnosticos.mmd) · [PlantUML](tmp/x-robot/kd-diagnosticos.puml) · [JSON](tmp/x-robot/kd-diagnosticos.json) |
+
+Quedan fuera por ahora SSR e hidratación, portales, router, store propio, contexto global, concurrencia, virtualización, transiciones, inserción de HTML y herramientas avanzadas de desarrollo.
+
+### Objetivo: directivas personalizadas
+
+KumoDOM debe permitir que las aplicaciones y bibliotecas definan directivas reutilizables y las apliquen como atributos en JSX. Una directiva podrá agregar comportamiento a un nodo recién montado, como darle foco, transformar un dato antes de mostrarlo, como formatear una fecha, o transformar la estructura declarada de una región, como repetir una vista por entrada con clave.
+
+`k-for` es la directiva estructural incorporada al núcleo. `k-focus` y `k-format-date` ilustran lo que una aplicación podría crear tras definir una API de registro. Esa API y esos ejemplos siguen fuera de la implementación.
+
+El acceso declarativo a nodos queda para la futura directiva `k-ref`. Por ahora, `ref` no es una prop reservada ni una API de referencias del motor.
+
+<a id="optimizacion-interna-del-motor"></a>
+
+## Optimización interna del motor
+
+La propuesta es compilar bloques con referencias directas y guardar por instancia solo lo que el motor volverá a usar. El runtime genérico cubre las formas que el compilador no puede resolver. Ambas rutas conservan la misma identidad y los mismos efectos observables.
+
+[Declaración de la vista, propuesta de compilación y mediciones de comprobaciones en Chrome](COMPILACION-Y-VISTA.md).
+
+[Geometría del cambio: seis ideas y su potencial fuera del benchmark](GEOMETRIA-DEL-CAMBIO.md).
+
+### Elegir la ruta según la información disponible
+
+| Qué sabe el motor | Trabajo necesario |
+| --- | --- |
+| Conoce el destino montado y el cambio efectivo. | Escribe directamente si el motor controla el valor y consta que difiere de lo aplicado. Una referencia vigente evita la búsqueda por clave. Si la entrada solo trae la clave, la resuelve en su ámbito. Si una ruta posterior necesita el último valor aplicado para comparar, actualiza también ese registro. |
+| Conoce todos los enlaces que podrían cambiar. | Evalúa solo esos enlaces, normaliza una vez y escribe los valores efectivos que difieren. Por ejemplo, `1` y `"1"` producen el mismo texto. |
+| Solo conoce el resultado final. | Reconcilia el menor ámbito afectado. Conserva las instancias compatibles y compara valores aunque la colección o sus objetos mantengan su referencia. Sin información adicional, en el peor caso debe inspeccionar toda la colección de ese ámbito. |
+
+Un aviso de cambio debe corresponder a la última vista aplicada, además de identificar un montaje vigente. Si se perdió una actualización, un aviso posterior puede ser válido para su propio cambio y dejar el resto desactualizado. En ese caso el motor vuelve a reconciliar el estado final estable. Un aviso dirigido a un montaje retirado se descarta antes de evaluar expresiones, aunque se haya reutilizado su clave. En una operación interna que no puede perder su destino durante la aplicación, basta con comprobar la vigencia una vez.
+
+### Qué trabajo puede omitir cada bloque
+
+| Área | Optimización propuesta |
+| --- | --- |
+| JSX, creación y montaje | Compartir estructura y código de montaje. Para la forma conocida, omitir el descriptor JSX y el registro de instancia por cada nodo estático. Guardar las referencias dinámicas, los límites y los recursos que el bloque necesite. En la ruta genérica, tratar los hijos simples sin envolverlos en arrays y recorrer colecciones sin aplanarlas cuando se pueda preservar su ámbito. |
+| Props, texto, atributos, clases, estilos y SVG | Elegir el escritor al compilar o montar. Actualizar el `Text` existente y resolver una vez el namespace y el nombre de un atributo conocido. Cambiar tokens de clase o declaraciones de estilo aisladas cuando su semántica lo permita. Si una abreviatura CSS afecta otras declaraciones, resolverlas en conjunto. Retirar solo el efecto que el motor controlaba. |
+| Formularios y eventos | Comparar con el estado vivo del control cuando su contrato lo requiera. Actualizar el callback sin reinstalar un listener que siga activo y sea compatible. Un `once` consumido o un registro abortado ya no son reutilizables. |
+| Estructura, selección y dependencias posicionales | Resolver el ancla una vez al insertar un tramo. Anexar `k` entradas exige montar las `k` nuevas, sin volver a evaluar las retenidas. Si cambia la selección, visitar solo las instancias retenidas anterior y nueva. Omitir toda la fase posicional si nadie lee índice o longitud. Si solo se usa longitud, resolver el valor en el ámbito de la lista y avisar a sus consumidores. |
+| Condiciones y componentes | Conservar ramas e instancias compatibles. Omitir la evaluación de un componente solo si el motor demuestra que sus entradas relevantes, incluidos hijos y props retiradas, se mantienen. |
+| Desmontaje y diagnósticos | Si el motor posee todos los hijos y no registró recursos individuales, invalidar el ámbito, soltar sus referencias e índice y vaciar el padre sin recorrer las instancias desde JavaScript. Si hay limpiezas individuales, ejecutar las registradas. Una mutación del padre no implica tiempo constante del navegador ni del recolector. Validar claves al leerlas y preparar el diagnóstico detallado solo cuando falle la validación. |
+
+### Prioridad para listas con clave
+
+La ruta que conviene especializar es la lista con una forma repetida y un nodo raíz por entrada. La unidad de movimiento es el nodo raíz, aunque su contenido varíe. Para un cambio estructural conocido, aplicar la operación directa. Si el orden relativo de los nodos retenidos no cambió, omitir el plan de movimientos. Para un reordenamiento general de `n` nodos retenidos, conservar una subsecuencia creciente de longitud máxima `L` permite mover solo `n − L` nodos. El cálculo vale la pena solo cuando el ahorro de movimientos compensa su costo.
+
+Para uno o pocos elementos con clave, como un editor que debe conservarse mientras cambia la vista vecina, priorizar su identidad y mantenerlos montados en el mismo ámbito de hermanos. En ese ejemplo, conservar `key` no exige mover el editor si su posición sigue siendo válida. Repetir una clave después de desmontar o en otro ámbito no recupera la instancia anterior. Esto describe identidad, sin agregar una API de transiciones.
+
+El respaldo general conserva y recoloca los rangos con clave cuando haga falta. La propuesta inicial deja fuera la ponderación por costo de movimiento: se reconsideraría si una carga representativa reordena con frecuencia rangos grandes de tamaños distintos y el perfil muestra que esas mutaciones dominan. La diferencia de tipo o contenido entre hermanos no justifica por sí misma ponderar movimientos.
+
+### Qué decisiones requieren medición
+
+Comparar clonación de plantilla frente a creación nativa generada y, por separado, inserción directa frente a `DocumentFragment` para nodos nuevos. Para reordenamientos generales, comparar el costo de planear movimientos con el de ejecutarlos. Usar el mismo DOM, identidad y efectos observables en cada variante. Distinguir arranque, tiempo de JavaScript, asignaciones, memoria pico y tiempo hasta pintura antes de elegir la variante.
+
+## Aplicación al benchmark y validación
+
+Los [diagramas v3 del benchmark](../../../tmp/x-robot/kumodom-v3-indice.md) conservan el antecedente con adaptador para crear o reemplazar 1,000 y 10,000 filas, anexar, actualizar, seleccionar, eliminar, intercambiar y vaciar. La vista acordada lee el Store directamente. El motor no necesita conocer esos tamaños ni acciones de negocio.
+
+Al implementar, comprobar por separado el resultado visible, la identidad de los nodos retenidos y la liberación de recursos. Una secuencia útil es seleccionar, eliminar antes de un múltiplo de diez, actualizar y anexar. Comparar la ruta directa contra una reconciliación de referencia. Incluir también un cambio de tipo con la misma clave, un aviso tardío tras desmontar y un reemplazo de listener. Las propuestas de rendimiento se comparan después de comprobar que ambas rutas cumplen el mismo contrato.
+
+Fuente de los [modelos documentales de X-Robot](../../../tmp/kumodom-capacidades.mjs).

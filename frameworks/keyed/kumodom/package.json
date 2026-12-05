@@ -1,0 +1,31 @@
+{
+  "name": "js-framework-benchmark-kumodom",
+  "version": "0.0.7",
+  "description": "KumoDOM keyed benchmark",
+  "js-framework-benchmark": {
+    "frameworkVersion": "0.0.7",
+    "language": "TypeScript"
+  },
+  "scripts": {
+    "dev": "exit 0",
+    "build-prod": "node build.mts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "react",
+    "webpack"
+  ],
+  "author": "Stefan Krause",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/krausest/js-framework-benchmark",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/krausest/js-framework-benchmark.git"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
+    "oxc-parser": "0.161.0",
+    "typescript": "7.0.2"
+  }
+}
