@@ -283,24 +283,31 @@ function compile(source: string, tree: Ast): string {
       clone = `e0=>{${cloneRefs.join("")}return [${refs.join(",")}];}`;
     }
     const bindWriters = slots.map((name, i) => name === "k-keep" ? "" : `const w${i}=w[${i}];`).join("");
-    const writeSlot = (name: string | null, i: number) => {
+    const writeSlot = (name: string | null, i: number, fresh = false) => {
       const value = `v${i}`;
       const prior = `p[${i}]`;
-      const group = name === null ? ",b,p,f" : /^on/i.test(name) ? ",b" : "";
+      const group = name === null ? `,b,p${fresh ? ",true" : ""}` : /^on/i.test(name) ? ",b" : "";
+      const seeded = fresh ? classDefaults.get(i) : undefined;
+      const literal = `const ${value}=v[o+${i}];`;
+      if (fresh) {
+        const write = `w${i}(n[${refSlots[i]}],${value},void 0,e${shared.has(i) ? ",b,p" : group});`;
+        const seedCheck = seeded === undefined ? write : `if(${value}!==${q(seeded)})${write}`;
+        return name === null ? `${literal}${write}${prior}=${value};`
+          : `${literal}if(${value}!==void 0){${seedCheck}${prior}=${value};}`;
+      }
       if (shared.has(i)) {
         // Undefined cannot supply a member key. Keep the sign of primitive zero in the applied context.
-        return `const ${value}=v[o+${i}];if(${prior}!==${value}||(${value}===0&&1/${prior}!==1/${value})){if(${prior}===void 0)w${i}(n[${refSlots[i]}],${value},void 0,e,b,p);${prior}=${value};}`;
+        return `${literal}if(${prior}!==${value}||(${value}===0&&1/${prior}!==1/${value})){if(${prior}===void 0)w${i}(n[${refSlots[i]}],${value},void 0,e,b,p);${prior}=${value};}`;
       }
-      const seeded = canClone ? classDefaults.get(i) : undefined;
-      const write = `${seeded === undefined ? "" : `if(!f||${value}!==${q(seeded)})`}w${i}(n[${refSlots[i]}],${value},${prior},e${group});${prior}=${value};`;
+      const write = `w${i}(n[${refSlots[i]}],${value},${prior},e${group});${prior}=${value};`;
       const test = /^on/i.test(name ?? "")
         ? `${prior}!==${value}`
-        : `${name === null ? "f||" : ""}${prior}!==${value}||(${value}!==null&&(typeof ${value}==="object"||typeof ${value}==="function"))`;
-      return `const ${value}=v[o+${i}];if(${test}){${write}}`;
+        : `${prior}!==${value}||(${value}!==null&&(typeof ${value}==="object"||typeof ${value}==="function"))`;
+      return `${literal}if(${test}){${write}}`;
     };
     const guard = keeps.map(({slot, start, end}, index) => {
       const parent = keeps.slice(0, index).findLast(outer => outer.start <= start && outer.end >= end);
-      return `const k${slot}=${parent ? `k${parent.slot}&&` : ""}(f||!Object.is(p[${slot}],v[o+${slot}]));`;
+      return `const k${slot}=${parent ? `k${parent.slot}&&` : ""}!Object.is(p[${slot}],v[o+${slot}]);`;
     }).join("");
     const writes = guard + slots.map((name, i) => {
       if (name === "k-keep") return "";
@@ -310,7 +317,10 @@ function compile(source: string, tree: Ast): string {
       const parent = keeps.findLast(({start, end}) => i >= start && i < end);
       return parent ? `if(k${parent.slot}){${write}}` : write;
     }).join("") + keeps.map(({slot}) => `if(k${slot})p[${slot}]=v[o+${slot}];`).join("");
-    const apply = `w=>{${bindWriters}return ({nodes:n,values:p,bulk:b},v,o,e,f)=>{${writes}};}`;
+    // Only clonable shapes receive the fresh flag. They have no previous DOM bindings.
+    const initialize = canClone && slots.length ? `if(f){${slots.map((name, i) => name === "k-keep" ? "" : writeSlot(name, i, true)).join("")}${
+      keeps.map(({slot}) => `p[${slot}]=v[o+${slot}];`).join("")}return;}` : "";
+    const apply = `w=>{${bindWriters}return ({nodes:n,values:p,bulk:b},v,o,e,f)=>{${initialize}${writes}};}`;
     definitions.push(`const ${shape}=${k}.defineBlock(d=>{${make.join("")}return {root:e0,nodes:[${refs.join(",")}]};},${q(slots)},${q(refSlots)},v=>${describe},${clone},${apply}${sharedCode});`);
 
     if (!fixed) {

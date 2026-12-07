@@ -667,12 +667,31 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
       start--;
     }
     if (i - start > 1) {
-      const fragment = parent.ownerDocument.createDocumentFragment();
-      for (let j = start + 1; j <= i; j++) {
-        next[j].position = j;
-        fragment.appendChild(next[j].first);
+      let appended = false;
+      // Native append stages its arguments in one fragment. Leave long or anchored runs iterative.
+      if (end === null && i - start <= 16384) {
+        const nodes = [];
+        for (let j = start + 1; j <= i; j++) {
+          const row = next[j];
+          row.position = j;
+          nodes.push(row.first);
+        }
+        try {
+          parent.append(...nodes);
+          appended = true;
+        } catch (error) {
+          // A mount deep in the JS stack can have less room for argument expansion.
+          if (!(error instanceof RangeError) || nodes.some((node) => node.parentNode)) throw error;
+        }
       }
-      parent.insertBefore(fragment, end);
+      if (!appended) {
+        const fragment = parent.ownerDocument.createDocumentFragment();
+        for (let j = start + 1; j <= i; j++) {
+          next[j].position = j;
+          fragment.appendChild(next[j].first);
+        }
+        parent.insertBefore(fragment, end);
+      }
       anchor = next[start + 1].first;
       i = start;
     }
