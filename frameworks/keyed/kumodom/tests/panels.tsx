@@ -93,6 +93,8 @@ export function mountPanels({ target, size = 3 }: { target: string | HTMLElement
   const state = {
     panels: Array.from({ length: size }, (_, i): Panel => ({ id: i + 1, label: `Panel ${i + 1}` })),
     details: [{ id: 1, label: "Detail", article: false }],
+    secondaryPanels: [{ id: 1, label: "Secondary" }],
+    secondaryClicks: 0,
     active: 1,
     notice: "Draft",
     total: 0,
@@ -130,6 +132,13 @@ export function mountPanels({ target, size = 3 }: { target: string | HTMLElement
               }}
             >
               <span>{panel.label}</span>
+            </button>
+          )}
+        </section>
+        <section id="secondary-panels" k-for={state.secondaryPanels}>
+          {(panel: Panel) => (
+            <button key={panel.id} type="button" onclick={() => { state.secondaryClicks++; }}>
+              {panel.label}
             </button>
           )}
         </section>

@@ -419,10 +419,12 @@ test("KumoDOM: clears a keyed list without reviving retired handlers or removing
       const host = document.querySelector("#host");
       const { app, state } = mountPanels({ target: host });
       const list = host.querySelector("#panels");
+      const secondary = host.querySelector("#secondary-panels button");
       const retired = list.children[1];
       state.panels = [];
       app.update();
       const cleared = !list.firstChild && !retired.isConnected && retired.textContent === "Panel 2";
+      secondary.click();
 
       state.panels.push({ id: 2, label: "Replacement" }, { id: 3, label: "Other" });
       app.update();
@@ -439,15 +441,22 @@ test("KumoDOM: clears a keyed list without reviving retired handlers or removing
       app.update();
       moved.click();
       retired.click();
+      secondary.click();
+      state.secondaryPanels = [];
+      app.update();
+      host.append(secondary);
+      secondary.click();
       host.querySelector("#other-action").click();
       return {
         cleared, newHandlerWorks,
         foreignSurvives: foreign.parentNode === list && list.childNodes.length === 1,
         callbacksRetired: state.active === 0,
+        secondaryHandlerRetiredOnlyOnOwnClear: state.secondaryClicks === 2,
         otherHandlerWorks: state.total === 100,
       };
     },
-    expected: { cleared: true, newHandlerWorks: true, foreignSurvives: true, callbacksRetired: true, otherHandlerWorks: true },
+    expected: { cleared: true, newHandlerWorks: true, foreignSurvives: true, callbacksRetired: true,
+      secondaryHandlerRetiredOnlyOnOwnClear: true, otherHandlerWorks: true },
   });
 });
 

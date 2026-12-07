@@ -178,7 +178,12 @@ function compiledRepeat({ view, collection, render }: { view: JSX.Element; colle
 }
 
 class Events {
-  private listeners = new Map<string, { handlers: WeakMap<Element, Handler | ScopedHandlers>; count: number; dispatch: EventListener }>();
+  private listeners = new Map<string, {
+    handlers: WeakMap<Element, Handler | ScopedHandlers>;
+    primary: ScopedHandlers | null;
+    count: number;
+    dispatch: EventListener;
+  }>();
   afterPatch?: (() => void)[];
   private target: Element;
   private update: () => void;
@@ -198,21 +203,25 @@ class Events {
     }
     let group = bulk.handlers.get(type);
     if (!group) bulk.handlers.set(type, group = { callbacks: new WeakMap(), count: 0 });
+    // One group can use its own index directly. Additional groups share the node directory.
+    if (!entry.primary && !group.count) entry.primary = group;
     group.count++;
     group.callbacks!.set(node, callback);
-    entry.handlers.set(node, group);
+    if (entry.primary !== group) entry.handlers.set(node, group);
   }
 
   set(node: Element, type: string, callback: Handler | null, bulk?: BulkRows) {
     let existing = this.listeners.get(type);
-    const prior = existing?.handlers.get(node);
+    const primary = existing?.primary;
+    const prior = existing?.handlers.get(node) ?? (primary?.callbacks?.has(node) ? primary : undefined);
     const scoped = typeof prior === "object" && "callbacks" in prior ? prior : undefined;
     if (!callback) {
       if (existing && prior) {
-        existing.handlers.delete(node);
+        if (prior !== primary) existing.handlers.delete(node);
         if (scoped) {
           if (!scoped.callbacks?.delete(node)) return;
           scoped.count--;
+          if (!scoped.count && scoped === primary) existing.primary = null;
         }
         this.release(type, 1);
       }
@@ -230,9 +239,10 @@ class Events {
     }
     let group = bulk.handlers.get(type);
     if (!group) bulk.handlers.set(type, group = { callbacks: new WeakMap(), count: 0 });
+    if (!existing.primary && !group.count) existing.primary = group;
     group.count++;
     group.callbacks!.set(node, callback);
-    existing.handlers.set(node, group);
+    if (existing.primary !== group) existing.handlers.set(node, group);
   }
 
   private listen(type: string) {
@@ -244,8 +254,11 @@ class Events {
             break;
           }
           // app.update() inside a callback can replace the entire listener bucket.
-          const entry = this.listeners.get(type)?.handlers.get(item as Element);
-          const handler = typeof entry === "object" && "callbacks" in entry ? entry.callbacks?.get(item as Element) : entry;
+          const bucket = this.listeners.get(type);
+          const node = item as Element;
+          const entry = bucket?.handlers.get(node);
+          const handler = typeof entry === "object" && "callbacks" in entry ? entry.callbacks?.get(node)
+            : entry ?? bucket?.primary?.callbacks?.get(node);
           if (handler) {
             handled = true;
             if (typeof handler === "function") {
@@ -264,7 +277,7 @@ class Events {
         }
       }
     };
-    const entry = { handlers: new WeakMap<Element, Handler | ScopedHandlers>(), count: 0, dispatch };
+    const entry = { handlers: new WeakMap<Element, Handler | ScopedHandlers>(), primary: null, count: 0, dispatch };
     this.listeners.set(type, entry);
     this.target.addEventListener(type, dispatch);
     return entry;
@@ -281,7 +294,11 @@ class Events {
   retire(bulk: BulkRows) {
     for (const [type, group] of bulk.handlers) {
       group.callbacks = null;
-      if (group.count) this.release(type, group.count);
+      if (group.count) {
+        const entry = this.listeners.get(type)!;
+        if (entry.primary === group) entry.primary = null;
+        this.release(type, group.count);
+      }
     }
     bulk.handlers.clear();
   }
