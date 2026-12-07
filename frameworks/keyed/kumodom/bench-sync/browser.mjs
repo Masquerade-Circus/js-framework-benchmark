@@ -8,16 +8,25 @@ import { inventory } from './inventory.mjs';
 import { table } from './table.mjs';
 
 const { startBrowser } = createRequire(import.meta.url)('../../../../webdriver-ts/dist/puppeteerAccess.js');
-const [mode, suite, input, level] = process.argv.slice(2);
+const [mode, suite, input, level, pageKind] = process.argv.slice(2);
 assert.ok(['sandbox', 'parity', 'measure'].includes(mode));
 assert.ok(['inventory', 'table'].includes(suite));
 const warmup = level === 'smoke' ? 1 : suite === 'inventory' ? 12 : 2;
 const samples = level === 'smoke' ? 3 : suite === 'inventory' ? 36 : 8;
 const bundle = mode === 'sandbox' ? null : readFileSync(input);
 const route = '/dist/main.js';
+const tablePages = {
+  kumodom: ['../index.html', './dist/main.js'],
+  vanillajs: ['../../vanillajs/index.html', 'src/Main.js'],
+  inferno: ['../../inferno/index.html', 'dist/main.js'],
+};
+assert.ok(Object.hasOwn(tablePages, pageKind));
+const [tablePage, scriptPath] = tablePages[pageKind];
 const html = suite === 'inventory' ? `<!doctype html><meta charset="utf-8"><title>Inventario</title>
 <style>body{font:16px system-ui;margin:20px} button{margin-right:12px} #inventory{margin:12px 0;display:grid;grid-template-columns:repeat(5,1fr);gap:4px} article{border:1px solid #bbb;padding:5px} article span{margin-left:6px;overflow-wrap:anywhere}</style>
-<div id="root"></div><script type="module" src="${route}"></script>` : readFileSync(new URL('../index.html', import.meta.url));
+<div id="root"></div><script type="module" src="${route}"></script>` : readFileSync(new URL(tablePage, import.meta.url), 'utf8')
+  .replace(`src="${scriptPath}"`, `src="${route}"`).replace(`src='${scriptPath}'`, `src="${route}"`)
+  .replace('</head>', `${mode === 'measure' ? '<style>table.test-data{display:none!important}</style>' : ''}</head>`);
 const css = suite === 'table' ? readFileSync(new URL('../../../../css/currentStyle.css', import.meta.url)) : null;
 const server = createServer((req, res) => {
   if (req.url === '/') {
@@ -51,7 +60,7 @@ try {
   } else {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    if (mode === 'measure') await page.tracing.start({ screenshots: false, categories: ['blink.user_timing'] });
+    if (mode === 'measure') await page.tracing.start({ screenshots: false, categories: ['blink.user_timing', ...(suite === 'table' ? ['devtools.timeline'] : [])] });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.evaluate(suite === 'inventory' ? inventory : table, { parity: mode === 'parity', warmup, samples });
     assert.deepEqual(errors, []);
@@ -59,6 +68,7 @@ try {
     if (mode === 'measure') {
       const { traceEvents } = JSON.parse(Buffer.from(await page.tracing.stop()).toString('utf8'));
       const marks = traceEvents.filter(e => e.cat === 'blink.user_timing' && e.name.startsWith('sync:'));
+      const rendering = traceEvents.filter(e => ['Layout', 'UpdateLayoutTree', 'Paint'].includes(e.name));
       const index = new Map(marks.map(e => [e.name, e]));
       assert.equal(index.size, marks.length, 'marcas repetidas');
       for (const [name, start] of index) {
@@ -66,11 +76,13 @@ try {
         const end = index.get(name.replace(/:start$/, ':end'));
         assert.ok(end && end.pid === start.pid && end.tid === start.tid && end.ts >= start.ts, name);
         const key = name.split(':').at(-2);
+        if (key !== 'boot') assert.ok(!rendering.some(e => e.pid === start.pid && e.tid === start.tid &&
+          e.ts < end.ts && e.ts + (e.dur ?? 0) > start.ts), `renderizado dentro de ${name}`);
         (times[key] ??= []).push(end.ts - start.ts);
       }
       assert.equal(index.size, 2 * Object.values(times).reduce((n, values) => n + values.length, 0));
     }
-    console.log('RESULT', JSON.stringify({ mode, suite, browser: version, node: process.version, warmup, samples, times,
+    console.log('RESULT', JSON.stringify({ mode, suite, page: pageKind, browser: version, node: process.version, warmup, samples, times,
       sha256: createHash('sha256').update(bundle).digest('hex') }));
   }
 } finally {

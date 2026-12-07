@@ -1,5 +1,5 @@
 export function table({ parity, warmup, samples }) {
-  const body = document.querySelector('#tbody');
+  const body = document.querySelector('table.test-data tbody');
   const buttons = Object.fromEntries(['run', 'runlots', 'add', 'update', 'clear', 'swaprows']
     .map(id => [id, document.getElementById(id)]));
   let nextId = 1;

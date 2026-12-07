@@ -23,6 +23,16 @@ Usa el `inventory.js` de cada salida en la primera comparación. Para la tabla, 
 
 Agrega `--smoke` para validar las dos entradas, las operaciones y el reporte con dos pares por contraste. Ese modo no permite sacar conclusiones de rendimiento. La campaña normal reúne 20 pares A/B y 20 A/A, con ambos órdenes balanceados y Chrome nuevo por corrida. El script ejecuta los casos en serie, verifica el sandbox y aplica 1 GB decimal por caso sin swap. Ante una falla, consulta el log que indica el script y usa una ruta nueva para reintentar.
 
+Para contrastar con las referencias, conserva el HTML real de cada implementación y declara cuál corresponde a cada archivo. Por ejemplo, desde la raíz:
+
+```sh
+python3 "$bench/run.py" table tmp/tabla-vanilla \
+  frameworks/keyed/vanillajs/src/Main.js frameworks/keyed/kumodom/dist/main.js \
+  --control-page vanillajs
+```
+
+Usa `--control-page inferno` con el bundle de Inferno. `--candidate-page` admite las mismas referencias del otro lado. En contrastes posteriores del mismo diagnóstico y entorno, `--ab-only` conserva los 20 pares A/B y omite el control de ruido A/A.
+
 ## Operaciones de inventario
 
 La vista monta 1,800 equipos. Cada ciclo mantiene este orden y comprueba en paridad que las mutaciones esperadas ya ocurrieron al volver de cada acción.
@@ -41,6 +51,8 @@ La campaña normal usa 12 ciclos de calentamiento y 36 medidos por corrida. `seq
 ## Operaciones de la tabla
 
 Las cargas siguen los tamaños del [runner Puppeteer de este checkout](../../../../webdriver-ts/src/benchmarksPuppeteer.ts#L39-L296). Se mide un clic por operación y ciclo. La preparación, como establecer una selección previa, permanece fuera de los intervalos. Los sufijos de los IDs oficiales identifican los casos, pero no imponen sus repeticiones ni su preparación al diagnóstico.
+
+La comprobación de paridad conserva la tabla visible. Solo la medición la oculta mediante CSS externo al bundle. Las marcas rodean el clic y cualquier evento de layout, actualización de estilos o pintura que coincida en ese hilo invalida la corrida. Esto excluye la presentación del cuadro. El diagnóstico sigue contando las llamadas síncronas del framework a las API del DOM.
 
 | Caso | Operación cronometrada |
 | --- | --- |

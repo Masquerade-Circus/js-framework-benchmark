@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 6 ]]
+[[ $# == 7 ]]
 work=$1
 shift
 exec 9<"$work"

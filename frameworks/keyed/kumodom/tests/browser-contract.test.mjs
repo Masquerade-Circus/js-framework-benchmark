@@ -69,7 +69,7 @@ async function checkBoth({ scenario, expected, variants = bundles, chromiumArgs 
     try {
       const activeBrowser = isolated ?? (browser ??= await chromium.launch(options));
       context = await activeBrowser.newContext({ serviceWorkers: "block" });
-      const moduleURL = `${origin}/${variant}.js`;
+      const moduleURL = `${origin}/${encodeURIComponent(variant)}.js`;
       await context.route("**/*", (route) => {
         switch (route.request().url()) {
           case `${origin}/`:
@@ -557,6 +557,49 @@ test("KumoDOM: dispatches with the applied row and reads its properties and meth
       log: ["original:First", "inspect:First", "current:Late edit", "inspect:Ancestor edit"],
       seen: ["1:Current", "2:Current"],
       signedZero: { retained: true, label: "positive" },
+    },
+  });
+});
+
+test("KumoDOM: compiled list edits and moves preserve retained rows and reject a conflicting append", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountSharedRows } = await import(moduleURL);
+      const { app, state } = mountSharedRows("#host");
+      const list = document.querySelector("#shared-rows");
+      const originals = Array.from(list.children);
+      const labels = () => Array.from(list.children, (row) => row.textContent);
+      state.panels[0].label = "Changed before append";
+      state.panels.push({ id: 2, label: "Conflicting key" });
+      let rejected = false;
+      try { app.update(); } catch (error) { rejected = error instanceof TypeError; }
+      const intact = list.children.length === 2 && list.firstElementChild === originals[0] && labels()[0] === "First";
+      state.panels.pop();
+      state.panels.push({ id: 8, label: "Third" }, { id: 4, label: "Fourth" }, { id: 9, label: "Fifth" });
+      app.update();
+      const appended = list.children[0] === originals[0] && list.children[1] === originals[1] && labels();
+      const mounted = Array.from(list.children);
+      [state.panels[0], state.panels[4]] = [state.panels[4], state.panels[0]];
+      state.panels[2].label = "Edited during move";
+      app.update();
+      const moved = [4, 1, 2, 3, 0].every((prior, i) => list.children[i] === mounted[prior]) && labels();
+      state.panels.reverse();
+      app.update();
+      const reversed = [0, 3, 2, 1, 4].every((prior, i) => list.children[i] === mounted[prior]) && labels();
+      state.panels.splice(1, 1);
+      app.update();
+      [state.panels[0], state.panels[3]] = [state.panels[3], state.panels[0]];
+      app.update();
+      const movedAfterRemoval = [4, 2, 1, 0].every((prior, i) => list.children[i] === mounted[prior]) && labels();
+      return { rejected, intact, appended, moved, reversed, movedAfterRemoval };
+    },
+    expected: {
+      rejected: true,
+      intact: true,
+      appended: ["Changed before append", "Second", "Third", "Fourth", "Fifth"],
+      moved: ["Fifth", "Second", "Edited during move", "Fourth", "Changed before append"],
+      reversed: ["Changed before append", "Fourth", "Edited during move", "Second", "Fifth"],
+      movedAfterRemoval: ["Fifth", "Edited during move", "Second", "Changed before append"],
     },
   });
 });

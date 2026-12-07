@@ -19,7 +19,13 @@ parser.add_argument('output', type=Path, help='directorio nuevo para evidencia y
 parser.add_argument('control', type=Path, help='bundle JS autocontenido del control')
 parser.add_argument('candidate', type=Path, help='bundle JS autocontenido de la variante')
 parser.add_argument('--smoke', action='store_true', help='solo verifica el runner con dos pares por contraste')
+for role in ('control', 'candidate'):
+    parser.add_argument(f'--{role}-page', choices=['kumodom', 'vanillajs', 'inferno'], default='kumodom')
+parser.add_argument('--ab-only', action='store_true', help='omite A/A cuando el ruido ya se midió en el mismo entorno')
 args = parser.parse_args()
+pages = {'control': args.control_page, 'candidate': args.candidate_page}
+if args.suite != 'table' and any(page != 'kumodom' for page in pages.values()):
+    parser.error('las páginas de referencia pertenecen a la suite table')
 builds = {'control': args.control.resolve(strict=True), 'candidate': args.candidate.resolve(strict=True)}
 if any(not path.is_file() or path.stat().st_size == 0 for path in builds.values()):
     parser.error('los bundles deben ser archivos no vacíos')
@@ -43,6 +49,8 @@ plan = []
 pairs = 2 if args.smoke else 20
 for pair in range(1, pairs + 1):
     contrasts = ['aa', 'ab'] if (pair - 1) // 2 % 2 else ['ab', 'aa']
+    if args.ab_only:
+        contrasts = ['ab']
     roles = ['control', 'comparison'] if pair % 2 else ['comparison', 'control']
     for contrast in contrasts:
         for position, role in enumerate(roles, 1):
@@ -58,7 +66,7 @@ else:
     other = []
 effective = 10**9 // os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PAGE_SIZE')
 inputs = {'suite': args.suite, 'smoke': args.smoke, 'hashes': hashes, 'paths': {k: str(v) for k, v in builds.items()},
-          'plan': plan, 'matrixWeights': weights, 'weightPerPair': 1, 'effectiveBytes': effective}
+          'pages': pages, 'plan': plan, 'matrixWeights': weights, 'weightPerPair': 1, 'effectiveBytes': effective}
 (output / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
 cgroups = set()
 
@@ -72,7 +80,7 @@ def run(*, name, mode, build='control'):
                                  '-p', 'MemoryMax=1000000000', '-p', 'MemorySwapMax=0', '-p', 'RuntimeMaxSec=75',
                                  f'--setenv=PATH={os.environ["PATH"]}', 'bash', str(base / 'case.sh'), str(work),
                                  str(base / 'browser.mjs'), mode, args.suite, str(snapshots[build]),
-                                 'smoke' if args.smoke else 'full'], stdout=stream, stderr=subprocess.STDOUT)
+                                  'smoke' if args.smoke else 'full', pages[build]], stdout=stream, stderr=subprocess.STDOUT)
     text = log.read_text()
     required = {f'CASE_MAX {effective}', 'CASE_SWAP_MAX 0', 'CASE_SWAP_PEAK 0', 'CASE_EXIT 0'} | {
         f'CASE_EVENT {event} 0' for event in ('max', 'oom', 'oom_kill', 'oom_group_kill')}
@@ -84,7 +92,7 @@ def run(*, name, mode, build='control'):
         raise RuntimeError(f'Cgroup inválido. Consulta {log}')
     cgroups.add(fields['CGROUP'])
     payload = json.loads(re.search(r'^RESULT (.+)$', text, re.M)[1])
-    if payload['mode'] != mode or (mode != 'sandbox' and (payload['sha256'] != hashes[build] or payload['suite'] != args.suite)):
+    if payload['mode'] != mode or (mode != 'sandbox' and (payload['sha256'] != hashes[build] or payload['suite'] != args.suite or payload['page'] != pages[build])):
         raise RuntimeError(f'Entradas distintas a las registradas. Consulta {log}')
     return {**payload, 'peakBytes': peak, 'cgroup': fields['CGROUP']}
 
@@ -96,7 +104,7 @@ try:
 
     for build in builds:
         check_environment(run(name=f'parity-{build}', mode='parity', build=build))
-    observations = {'ab': {}, 'aa': {}}
+    observations = {'ab': {}} if args.ab_only else {'ab': {}, 'aa': {}}
     metrics = ['boot', *weights, *other]
     for row in plan:
         contrast, pair, role = (row[key] for key in ('contrast', 'pair', 'role'))

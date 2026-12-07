@@ -5,13 +5,13 @@ export type Directive = (value: unknown, vnode: VNode, oldProps?: Props) => fals
 type Lifecycle = { vnode: VNode; cleanup?: (vnode: VNode) => void; remove?: (vnode: VNode) => void; dispose?: Cleanup };
 
 type Parent = Element | DocumentFragment;
-type Scope = { order: Instance[]; keys: Map<Key, Instance> };
+type Scope = { order: Instance[]; keys: Map<Key, Instance>; positionsDirty?: true };
 type Callback = (this: Element, event: Event) => void;
 type SharedCallback = (row: unknown) => void;
 type BoundHandler = { invoke: SharedCallback; values: unknown[]; index: number };
 type Handler = Callback | BoundHandler;
 type ScopedHandlers = { callbacks: WeakMap<Element, Handler> | null; count: number };
-type BulkRows = { shape: Shape; observer: MutationObserver; owned: boolean; flat: boolean; handlers: Map<string, ScopedHandlers> };
+type BulkRows = { type: string; shape: Shape; observer: MutationObserver; owned: boolean; flat: boolean; handlers: Map<string, ScopedHandlers> };
 type Writer = (node: Element, value: unknown, previous: unknown, events: Events, bulk?: BulkRows, applied?: unknown[], fresh?: boolean) => void;
 type BlockRecord = { shape: Shape; nodes: Element[]; values: unknown[]; bulk?: BulkRows };
 type Shape = {
@@ -71,7 +71,7 @@ export function directive(name: string, callback: Directive): void {
 const childSlots = new WeakMap<Element, Scope>();
 
 export function defineBlock(
-  create: Shape["create"], names: (string | null)[], describe: Shape["describe"], locate: ((root: Element) => Element[]) | undefined,
+  create: Shape["create"], names: (string | null)[], nodeIndices: number[], describe: Shape["describe"], locate: ((root: Element) => Element[]) | undefined,
   bind: (writers: (Writer | null)[]) => Shape["apply"],
   shared: Record<number, SharedCallback> = {},
 ): Shape {
@@ -87,11 +87,11 @@ export function defineBlock(
       if (name !== null) {
         if (name.startsWith("on")) {
           const type = name.slice(2);
-          eventSlots.push({ index, type });
+          eventSlots.push({ index: nodeIndices[index], type });
           const invoke = sharedSlots.get(index);
           if (invoke) {
             // The generated writer calls this once per mounted slot. Dispatch reads the applied value.
-            return (node, _, __, events, bulk, applied) => events.set(node, type, { invoke, values: applied!, index }, bulk);
+            return (node, _, __, events, bulk, applied) => events.addShared(node, type, { invoke, values: applied!, index }, bulk);
           }
           // The generated patch calls ordinary event writers only when the binding changes.
           return (node, value, _previous, events, bulk) => events.set(node, type, typeof value === "function" ? (value as Callback) : null, bulk);
@@ -100,12 +100,14 @@ export function defineBlock(
         const isBoolean = booleanAttrs.has(attr.toLowerCase());
         return (node, value) => writeAttribute(node, attr, isBoolean, value);
       }
-      dynamicChildren.push(index);
+      dynamicChildren.push(nodeIndices[index]);
       // A dynamic child can still be an arbitrary View. The static DOM around it is shared.
       return (node, value, previous, events, bulk, _applied, fresh) => {
         const scalar = typeof value === "string" || typeof value === "number" || typeof value === "bigint";
         const first = node.firstChild as ChildNode | null;
-        if (scalar && first?.nodeType === 3 && !childSlots.has(node)) {
+        if (fresh && scalar && first?.nodeType === 3) {
+          if (value !== "") first.nodeValue = String(value);
+        } else if (scalar && first?.nodeType === 3 && !childSlots.has(node)) {
           const text = String(value);
           if (first.nodeValue !== text) {
             first.nodeValue = text;
@@ -184,6 +186,21 @@ class Events {
   constructor({ target, update }: { target: Element; update: () => void }) {
     this.target = target;
     this.update = update;
+  }
+
+  // Compiled shared slots register only on their own newly created node.
+  addShared(node: Element, type: string, callback: BoundHandler, bulk?: BulkRows) {
+    const entry = this.listeners.get(type) ?? this.listen(type);
+    entry.count++;
+    if (!bulk) {
+      entry.handlers.set(node, callback);
+      return;
+    }
+    let group = bulk.handlers.get(type);
+    if (!group) bulk.handlers.set(type, group = { callbacks: new WeakMap(), count: 0 });
+    group.count++;
+    group.callbacks!.set(node, callback);
+    entry.handlers.set(node, group);
   }
 
   set(node: Element, type: string, callback: Handler | null, bulk?: BulkRows) {
@@ -563,6 +580,11 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
   }
   const next: Instance[] = [];
   const positions: number[] = [];
+  if (scope.positionsDirty) {
+    // Single removal updates the authoritative order. Refresh cached positions only for structural planning.
+    for (let i = 0; i < old.length; i++) old[i].position = i;
+    delete scope.positionsDirty;
+  }
   // The index and the previous order survive independently. Track retention by position.
   const retained = new Uint8Array(old.length);
   let retainedCount = 0;
@@ -661,6 +683,47 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
   bulk?.observer.takeRecords();
 }
 
+function transposeFixed(parent: Element, scope: Scope, bulk: BulkRows, fixed: FixedRows,
+  values: unknown[], stride: number, first: number, events: Events): boolean {
+  const { order, keys } = scope;
+  const { shape, type } = fixed;
+  const right = keys.get(values[first * stride + shape.width] as Key);
+  const last = right && (scope.positionsDirty ? order.indexOf(right) : right.position);
+  // With at least two intervening rows, the LIS retains the entire middle segment.
+  // Leave short, ambiguous reorderings to the normal placement algorithm.
+  if (last === undefined || last - first < 3 || values[last * stride + shape.width] !== order[first].key) return false;
+  const left = order[first];
+  for (let i = first, offset = first * stride; i < order.length; i++, offset += stride) {
+    const row = order[i === first ? last : i === last ? first : i];
+    if (row.key !== values[offset + shape.width] || row.type !== type || row.block?.shape !== shape) return false;
+  }
+  for (let i = 0, offset = 0; i < order.length; i++, offset += stride) {
+    shape.apply(order[i === first ? last : i === last ? first : i].block!, values, offset, events);
+  }
+  if (bulk.observer.takeRecords().length) bulk.owned = false;
+  const moveBefore = (parent as Element & { moveBefore?: (node: Node, anchor: Node | null) => void }).moveBefore;
+  const place = (row: Instance, position: number) => {
+    const node = row.first;
+    const anchor = order[position + 1]?.first ?? null;
+    row.position = position;
+    if (node.parentNode === parent) {
+      if (node.nextSibling === anchor) return;
+      if (moveBefore && parent.isConnected) {
+        moveBefore.call(parent, node, anchor);
+        return;
+      }
+    }
+    parent.insertBefore(node, anchor);
+  };
+  // Same placement order as reconciliation: from the trailing anchor to the front.
+  place(left, last);
+  place(right!, first);
+  order[first] = right!;
+  order[last] = left;
+  bulk.observer.takeRecords();
+  return true;
+}
+
 function reconcileFixed({ parent, region, collection, fixed, events }: {
   parent: Element; region: Region; collection: unknown[]; fixed: FixedRows; events: Events;
 }) {
@@ -669,20 +732,23 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
   const { scope } = region;
   const { order } = scope;
   let bulk = region.bulk;
-  if (bulk && bulk.shape !== shape) {
+  if (bulk && (bulk.shape !== shape || bulk.type !== type)) {
     bulk.observer.disconnect();
     region.bulk = bulk = undefined;
   }
   if (!bulk && shape.inert && order.length === 0 && parent.firstChild === null) {
-    const group: BulkRows = { shape, owned: true, flat: true, handlers: new Map(),
+    const group: BulkRows = { type, shape, owned: true, flat: true, handlers: new Map(),
       observer: new MutationObserver(() => { group.owned = false; }) };
     group.observer.observe(parent, { childList: true });
     region.bulk = bulk = group;
   }
   const { width } = shape;
   const stride = width + 1;
+  // A bulk group begins empty and stops being used before either its type or shape changes.
+  const uniform = bulk !== undefined;
   const canOmit = bulk?.owned && bulk.flat;
   let aligned = true;
+  let firstMismatch = -1;
   let skipped = -1;
   let shift = 0;
   let count = 0;
@@ -693,10 +759,11 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
       snapshot[offset + width] = key;
       if (aligned) {
         const entry = order[count + shift];
-        if (entry?.block?.shape !== shape || entry.key !== key || entry.type !== type) {
+        if (!entry || entry.key !== key || (!uniform && (entry.block?.shape !== shape || entry.type !== type))) {
+          if (firstMismatch < 0) firstMismatch = count;
           // A single gap is proven only if the rest still matches and the final count is exact.
           const after = canOmit && !shift ? order[count + 1] : undefined;
-          aligned = after?.block?.shape === shape && after.key === key && after.type === type;
+          aligned = after !== undefined && after.key === key;
           if (aligned) {
             skipped = count;
             shift = 1;
@@ -717,6 +784,7 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
     events.retire(bulk);
     scope.order = [];
     scope.keys = new Map();
+    delete scope.positionsDirty;
     parent.textContent = "";
     return;
   }
@@ -739,18 +807,17 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
       }
       if (bulk.observer.takeRecords().length) bulk.owned = false;
       removeInstance(removed, events);
-      for (let i = omitted; i < count; i++) {
-        const retained = order[i + 1];
-        retained.position = i;
-        order[i] = retained;
-      }
-      order.length = count;
+      order.splice(omitted, 1);
+      if (omitted !== count) scope.positionsDirty = true;
       scope.keys.delete(removed.key!);
       bulk.observer.takeRecords();
       return;
     }
     bulk.owned = false;
   }
+
+  if (!aligned && !shift && count === order.length && canOmit && bulk &&
+      transposeFixed(parent, scope, bulk, fixed, snapshot, stride, firstMismatch, events)) return;
 
   // Structural reconciliation reads the same buffer. Only mounted records own per-row values.
   reconcileEntries(parent, null, scope, { type, shape, values: snapshot, count, width, bulk }, events, true);

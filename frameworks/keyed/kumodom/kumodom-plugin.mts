@@ -83,13 +83,20 @@ function compile(source: string, tree: Ast): string {
     const values: string[] = [];
     const expressions: Ast[] = [];
     const refs: string[] = [];
+    const refSlots: number[] = [];
     const clonePaths: { owner: string; parent: string; previous: string | null; index: number }[] = [];
     const keeps: { slot: number; start: number; end: number }[] = [];
+    const classDefaults = new Map<number, string>();
     let canClone = true;
     let count = 0;
 
     function binding(owner: string, name: string | null, value: Ast) {
-      refs.push(owner);
+      let ref = -1;
+      if (name !== "k-keep") {
+        ref = refs.indexOf(owner);
+        if (ref < 0) ref = refs.push(owner) - 1;
+      }
+      refSlots.push(ref);
       slots.push(name);
       values.push(`(${read(value)})`);
       expressions.push(value);
@@ -116,7 +123,7 @@ function compile(source: string, tree: Ast): string {
       let keep: { slot: number; start: number; end: number } | undefined;
       let staticKeep = false;
       let dynamicAttrs = 0;
-      let initialClass: string | undefined;
+      let initialClass: { slot: number; value: string } | undefined;
       for (const attr of current.openingElement.attributes as Ast[]) {
         const name = attr.name?.name;
         if (name === "k-keep" && attr.type === "JSXAttribute") {
@@ -155,10 +162,12 @@ function compile(source: string, tree: Ast): string {
         const value = expr(attr);
         if (value) {
           if (!/^on/i.test(name)) dynamicAttrs++;
-          if (target === "class" && value.type === "ConditionalExpression" &&
-              value.consequent.type === "Literal" && typeof value.consequent.value === "string" &&
-              value.alternate.type === "Literal" && typeof value.alternate.value === "string") {
-            initialClass = value.alternate.value;
+          const declaration = local?.declarations[0];
+          const candidate = value.type === "Identifier" && declaration?.id.name === value.name ? declaration.init : value;
+          if (target === "class" && candidate?.type === "ConditionalExpression" &&
+              candidate.consequent.type === "Literal" && typeof candidate.consequent.value === "string" &&
+              candidate.alternate.type === "Literal" && typeof candidate.alternate.value === "string") {
+            initialClass = { slot: slots.length, value: candidate.alternate.value };
           }
           attrs.push(`${q(name)}:${binding(owner, name, value)}`);
         } else if (attr.value?.type === "Literal" && !read(attr.value).includes("&") && /^(class|id|type|title|role|aria-[\w-]+|data-[\w-]+)$/.test(name)) {
@@ -169,8 +178,9 @@ function compile(source: string, tree: Ast): string {
         }
       }
       // With no other dynamic attribute the clone keeps the same attribute order.
-      if (dynamicAttrs === 1 && initialClass !== undefined) {
-        classSeeds.push(`${owner}.setAttribute("class",${q(initialClass)});`);
+      if (dynamicAttrs === 1 && initialClass) {
+        classSeeds.push(`${owner}.setAttribute("class",${q(initialClass.value)});`);
+        classDefaults.set(initialClass.slot, initialClass.value);
       }
       const content = children(current);
       const emitted: string[] = [];
@@ -279,9 +289,10 @@ function compile(source: string, tree: Ast): string {
       const group = name === null ? ",b,p,f" : /^on/i.test(name) ? ",b" : "";
       if (shared.has(i)) {
         // Undefined cannot supply a member key. Keep the sign of primitive zero in the applied context.
-        return `const ${value}=v[o+${i}];if(${prior}!==${value}||(${value}===0&&1/${prior}!==1/${value})){if(${prior}===void 0)w${i}(n[${i}],${value},void 0,e,b,p);${prior}=${value};}`;
+        return `const ${value}=v[o+${i}];if(${prior}!==${value}||(${value}===0&&1/${prior}!==1/${value})){if(${prior}===void 0)w${i}(n[${refSlots[i]}],${value},void 0,e,b,p);${prior}=${value};}`;
       }
-      const write = `w${i}(n[${i}],${value},${prior},e${group});${prior}=${value};`;
+      const seeded = canClone ? classDefaults.get(i) : undefined;
+      const write = `${seeded === undefined ? "" : `if(!f||${value}!==${q(seeded)})`}w${i}(n[${refSlots[i]}],${value},${prior},e${group});${prior}=${value};`;
       const test = /^on/i.test(name ?? "")
         ? `${prior}!==${value}`
         : `${name === null ? "f||" : ""}${prior}!==${value}||(${value}!==null&&(typeof ${value}==="object"||typeof ${value}==="function"))`;
@@ -300,7 +311,7 @@ function compile(source: string, tree: Ast): string {
       return parent ? `if(k${parent.slot}){${write}}` : write;
     }).join("") + keeps.map(({slot}) => `if(k${slot})p[${slot}]=v[o+${slot}];`).join("");
     const apply = `w=>{${bindWriters}return ({nodes:n,values:p,bulk:b},v,o,e,f)=>{${writes}};}`;
-    definitions.push(`const ${shape}=${k}.defineBlock(d=>{${make.join("")}return {root:e0,nodes:[${refs.join(",")}]};},${q(slots)},v=>${describe},${clone},${apply}${sharedCode});`);
+    definitions.push(`const ${shape}=${k}.defineBlock(d=>{${make.join("")}return {root:e0,nodes:[${refs.join(",")}]};},${q(slots)},${q(refSlots)},v=>${describe},${clone},${apply}${sharedCode});`);
 
     if (!fixed) {
       replace(row, `${k}.block(${q(tag)},${shape},[${values.join(",")}],(${read(key)}))`);
