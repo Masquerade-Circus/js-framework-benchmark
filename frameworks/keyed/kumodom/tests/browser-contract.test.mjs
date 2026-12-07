@@ -51,24 +51,24 @@ before(async () => {
     await rm(workdir, { recursive: true, force: true });
   }
 
-  if (!process.env.CHROME_DUMP_BINARY) {
-    const executablePath = process.env.CHROME_BINARY;
-    browser = await chromium.launch(executablePath ? { executablePath } : {});
-  }
 });
 
 after(async () => {
   await browser?.close();
 });
 
-async function checkBoth({ scenario, expected, variants = bundles }) {
+async function checkBoth({ scenario, expected, variants = bundles, chromiumArgs = [] }) {
   for (const [variant, bundle, markup = html] of variants) {
     if (process.env.CHROME_DUMP_BINARY) {
-      assert.deepEqual(await dumpScenario({ scenario, bundle, markup }), expected, variant);
+      assert.deepEqual(await dumpScenario({ scenario, bundle, markup, chromiumArgs }), expected, variant);
       continue;
     }
-    const context = await browser.newContext({ serviceWorkers: "block" });
+    const options = { executablePath: process.env.CHROME_BINARY, chromiumSandbox: true };
+    const isolated = chromiumArgs.length ? await chromium.launch({ ...options, args: chromiumArgs }) : null;
+    let context;
     try {
+      const activeBrowser = isolated ?? (browser ??= await chromium.launch(options));
+      context = await activeBrowser.newContext({ serviceWorkers: "block" });
       const moduleURL = `${origin}/${variant}.js`;
       await context.route("**/*", (route) => {
         switch (route.request().url()) {
@@ -89,14 +89,18 @@ async function checkBoth({ scenario, expected, variants = bundles }) {
       assert.deepEqual(errors, [], `${variant}: uncaught browser errors`);
       assert.deepEqual(actual, expected, variant);
     } finally {
-      await context.close();
+      try {
+        await context?.close();
+      } finally {
+        await isolated?.close();
+      }
     }
   }
 }
 
 // One-shot Chrome exits on its own after taking the DOM snapshot. The scenario,
 // bundles and assertions are shared with the Playwright route.
-async function dumpScenario({ scenario, bundle, markup }) {
+async function dumpScenario({ scenario, bundle, markup, chromiumArgs }) {
   const dir = await mkdtemp(join(scratchRoot, "kumodom-chrome-"));
   try {
     const page = join(dir, "case.html");
@@ -111,7 +115,7 @@ async function dumpScenario({ scenario, bundle, markup }) {
     const { stdout } = await promisify(execFile)(process.env.CHROME_DUMP_BINARY, [
       "--headless=new", "--disable-background-networking", "--disable-component-update", "--no-first-run",
       "--host-resolver-rules=MAP * ~NOTFOUND", `--user-data-dir=${join(dir, "profile")}`,
-      "--virtual-time-budget=3000", "--dump-dom", pathToFileURL(page).href,
+      ...chromiumArgs, "--virtual-time-budget=3000", "--dump-dom", pathToFileURL(page).href,
     ], { maxBuffer: 32 * 1024 * 1024 });
     const encoded = /<pre id="result">([^<]+)<\/pre>/.exec(stdout)?.[1];
     assert.ok(encoded, "Chrome did not capture a completed scenario");
@@ -173,6 +177,26 @@ test("KumoDOM: retains reconciliation when a consumer can read a collection thro
   });
 });
 
+test("KumoDOM: publishes in-place writes from an ancestor directive without replacing rows", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { directiveWriteList, recordExposedWrite } = await import(moduleURL);
+      const { state, host, app } = directiveWriteList();
+      const rows = () => [...host.querySelectorAll("article")];
+      const initial = rows();
+      const read = () => rows().map(row => row.textContent);
+      recordExposedWrite();
+      app.update();
+      const moduleWrite = read();
+      state.rename = true;
+      app.update();
+      return { moduleWrite, directiveWrite: read(), retained: rows().every((row, i) => row === initial[i]) };
+    },
+    expected: { moduleWrite: ["Renamed in the module", "Second"],
+      directiveWrite: ["Renamed in the module", "Renamed through the directive"], retained: true },
+  });
+});
+
 test("KumoDOM: publishes calculated-index writes once per affected row in list order", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
@@ -197,7 +221,7 @@ test("KumoDOM: publishes calculated-index writes once per affected row in list o
   });
 });
 
-test("KumoDOM: preserves calculated-index coercion and failed writes on fallback", async () => {
+test("KumoDOM: preserves calculated-index coercion and publishes writes made before an error", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { appendReadings, readingPanel, renameReading, noteReading } = await import(moduleURL);
@@ -580,7 +604,7 @@ test("KumoDOM: isolated selection leaves unrelated panel DOM untouched", async (
   });
 });
 
-test("KumoDOM: shares selection across immutable regions and falls back for an accessor", async () => {
+test("KumoDOM: updates selection across immutable regions when it comes from a value or getter", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountFrozenPanels } = await import(moduleURL);
@@ -601,13 +625,13 @@ test("KumoDOM: shares selection across immutable regions and falls back for an a
       Object.defineProperty(state, "active", { get: () => { reads++; return 2; } });
       app.update();
       return {
-        initial, both, panelOnly, accessorFallback: visible(), reads,
+        initial, both, panelOnly, accessorSelection: visible(), reads,
         samePanel: document.querySelector("[data-panel='2']") === panel,
         sameSummary: document.querySelector("[data-summary='2']") === summary,
       };
     },
     expected: {
-      initial: [null, null], both: ["2", "2"], panelOnly: ["9999", null], accessorFallback: ["2", "2"], reads: 10_002,
+      initial: [null, null], both: ["2", "2"], panelOnly: ["9999", null], accessorSelection: ["2", "2"], reads: 10_002,
       samePanel: true, sameSummary: true,
     },
   });
@@ -685,6 +709,572 @@ test("KumoDOM: prepares clones without exposing placeholders or changing classes
     },
     expected: { initial: [false, "Detalle", "Texto", "", "danger", "", false], retained: true,
       later: ["Aparece", "danger", false, "", false] },
+  });
+});
+
+test("KumoDOM: stops remaining props after a directive returns false without blocking children", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountDirectiveGate } = await import(moduleURL);
+      const { state, app } = mountDirectiveGate("#host");
+      const panel = document.querySelector("#directive-gate");
+      const read = () => ({
+        before: panel.getAttribute("data-before"),
+        followed: panel.getAttribute("data-followed"),
+        after: panel.getAttribute("data-after"),
+        child: panel.querySelector("span").textContent,
+      });
+      const mounted = read();
+      state.label = "Still blocked";
+      app.update();
+      const blocked = read();
+      state.blocked = false;
+      state.label = "Open";
+      app.update();
+      return { mounted, blocked, open: read() };
+    },
+    expected: {
+      mounted: { before: "Initial", followed: null, after: null, child: "Initial" },
+      blocked: { before: "Still blocked", followed: null, after: null, child: "Still blocked" },
+      open: { before: "Open", followed: "Open", after: "Open", child: "Open" },
+    },
+  });
+});
+
+test("KumoDOM: skips a kept subtree and commits lifecycle effects when its token changes", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountLifecyclePanel } = await import(moduleURL);
+      const { state, app, events } = mountLifecyclePanel("#host");
+      const panel = document.querySelector("#lifecycle-panel");
+      const mounted = events.splice(0);
+
+      state.revision = "Skipped";
+      state.expanded = true;
+      app.update();
+      const kept = {
+        events: events.splice(0),
+        revision: panel.getAttribute("data-revision"),
+        children: panel.childElementCount,
+        summary: document.querySelector("#lifecycle-summary").textContent,
+      };
+
+      state.keep++;
+      state.revision = "Applied";
+      app.update();
+      const cleanupsBeforeUpdate = events.splice(0);
+      const update = cleanupsBeforeUpdate.pop() ?? null;
+      const retained = document.querySelector("#lifecycle-panel") === panel;
+
+      state.visible = false;
+      app.update();
+      const cleanupsBeforeRemove = events.splice(0);
+      const remove = cleanupsBeforeRemove.pop()?.slice(0, 2) ?? null;
+      const detached = !panel.isConnected && document.querySelector("#lifecycle-panel") === null;
+      app.update();
+
+      return { mounted, kept, retained, cleanupsBeforeUpdate: cleanupsBeforeUpdate.sort(), update,
+        cleanupsBeforeRemove: cleanupsBeforeRemove.sort(), remove, detached, repeatedRemoval: events };
+    },
+    expected: {
+      mounted: [["create", true, "Draft", "", "Draft", null]],
+      kept: { events: [], revision: "Draft", children: 0, summary: "Skipped" },
+      retained: true,
+      cleanupsBeforeUpdate: [
+        ["cleanup", true, "Draft", "", null, null],
+        ["release-create", true, "Draft", "", null, null],
+      ],
+      update: ["update", true, "Applied", "FirstSecond", "Applied", "Draft"],
+      cleanupsBeforeRemove: [
+        ["cleanup", true, "Applied", "FirstSecond", null, null],
+        ["release-update", true, "Applied", "FirstSecond", null, null],
+      ],
+      remove: ["remove", false],
+      detached: true,
+      repeatedRemoval: [],
+    },
+  });
+});
+
+test("KumoDOM: reorders keyed nodes without remounting and retires subtrees in postorder", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountLifecycleRows } = await import(moduleURL);
+      const { state, app, events } = mountLifecycleRows("#host");
+      const list = document.querySelector("#lifecycle-rows");
+      const [first, second] = list.children;
+      const mounted = events.splice(0).sort(([a], [b]) => a - b);
+
+      state.rows.reverse();
+      app.update();
+      const reordered = list.children[0] === second && list.children[1] === first;
+      // A retained row may be patched. Reordering itself must not retire or create it.
+      const remounts = events.splice(0).filter(([, phase]) => phase === "create" || phase.startsWith("remove-"));
+
+      state.rows.pop();
+      app.update();
+      const retired = events.splice(0).filter(([id]) => id === 1);
+      const survivor = list.children.length === 1 && list.firstElementChild === second;
+
+      state.rows = [];
+      app.update();
+      return { mounted, reordered, remounts, retired, survivor, cleared: !list.firstElementChild, clearedEvents: events };
+    },
+    expected: {
+      mounted: [[1, "create", true, true], [2, "create", true, true]],
+      reordered: true,
+      remounts: [],
+      retired: [
+        [1, "cleanup-child", true, true], [1, "cleanup-row", true, true],
+        [1, "remove-child", false, false], [1, "remove-row", false, false],
+      ],
+      survivor: true,
+      cleared: true,
+      clearedEvents: [
+        [2, "cleanup-child", true, true], [2, "cleanup-row", true, true],
+        [2, "remove-child", false, false], [2, "remove-row", false, false],
+      ],
+    },
+  });
+});
+
+test("KumoDOM: applies a registered k- directive before child reconciliation on every patch", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountDirectiveFormatter } = await import(moduleURL);
+      const { state, app, previous } = mountDirectiveFormatter("#host");
+      const output = document.querySelector("#directive-format");
+      const read = () => ({
+        text: output.textContent,
+        formatted: output.querySelector("strong") !== null,
+        applied: output.getAttribute("data-format-applied"),
+        attr: output.getAttribute("data-formatted"),
+        leaked: output.hasAttribute("k-contract-format"),
+      });
+      const mounted = read();
+      state.label = "Skipped";
+      app.update();
+      const kept = read();
+      state.keep++;
+      state.label = "Ready";
+      app.update();
+      return { mounted, kept, updated: read(), previous, retained: document.querySelector("#directive-format") === output };
+    },
+    expected: {
+      mounted: { text: "#Draft", formatted: true, applied: "#Draft", attr: "#Draft", leaked: false },
+      kept: { text: "#Draft", formatted: true, applied: "#Draft", attr: "#Draft", leaked: false },
+      updated: { text: "#Ready", formatted: true, applied: "#Ready", attr: "#Ready", leaked: false },
+      previous: [[true, null, null], [false, "Draft", "#Draft"]],
+      retained: true,
+    },
+  });
+});
+
+test("KumoDOM: honors a directive that replaces the renderer of a compiled list", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountDirectiveRepeater } = await import(moduleURL);
+      const { state, app } = mountDirectiveRepeater("#host");
+      const rows = () => [...document.querySelectorAll("#directive-repeater li")];
+      const initial = rows();
+      const read = () => rows().map(row => row.textContent);
+      const mounted = read();
+      state.mode = "copy";
+      app.update();
+      const copied = read();
+      state.mode = "edited";
+      app.update();
+      const edited = read();
+      state.mode = "original";
+      app.update();
+      return { mounted, copied, edited, restored: read(), retained: rows().every((row, i) => row === initial[i]) };
+    },
+    expected: {
+      mounted: ["First", "Second"], copied: ["copy: First", "copy: Second"],
+      edited: ["edited: First", "edited: Second"], restored: ["First", "Second"], retained: true,
+    },
+  });
+});
+
+test("KumoDOM: reconciles the collection replaced by a directive and reports the last applied rows", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountDirectiveFilteredList } = await import(moduleURL);
+      const { state, app, previous } = mountDirectiveFilteredList("#host");
+      const rows = () => [...document.querySelectorAll("#directive-filter li")];
+      const [first, second, third] = rows();
+      const read = () => rows().map(row => row.textContent);
+      state.exclude = 2;
+      app.update();
+      const filtered = read();
+      const removed = !second.isConnected;
+      const retained = rows()[0] === first && rows()[1] === third;
+      state.exclude = 1;
+      app.update();
+      return { filtered, removed, retained, updated: read(), thirdRetained: rows()[1] === third, previous };
+    },
+    expected: { filtered: ["First", "Third"], removed: true, retained: true, updated: ["Second", "Third"],
+      thirdRetained: true, previous: [[1, 2, 3], [1, 3]] },
+  });
+});
+
+test("KumoDOM: removes attributes written before a late directive registration", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountLateDirective } = await import(moduleURL);
+      const { state, app, register } = mountLateDirective("#host");
+      const omitted = document.querySelector("#directive-omitted");
+      const consumed = document.querySelector("#directive-consumed");
+      const mounted = [omitted.getAttribute("k-contract-late"), consumed.getAttribute("k-contract-late-consumed")];
+      register();
+      state.omit = true;
+      app.update();
+      const afterRegistration = { omitted: omitted.hasAttribute("k-contract-late"),
+        consumed: consumed.hasAttribute("k-contract-late-consumed"), effect: consumed.getAttribute("data-consumed"),
+        retained: document.querySelector("#directive-omitted") === omitted && document.querySelector("#directive-consumed") === consumed };
+      consumed.setAttribute("k-contract-late-consumed", "Independent");
+      state.omitConsumed = true;
+      app.update();
+      return { mounted, afterRegistration, independent: consumed.getAttribute("k-contract-late-consumed") };
+    },
+    expected: { mounted: ["A", "B"], afterRegistration: { omitted: false, consumed: false, effect: "B", retained: true },
+      independent: "Independent" },
+  });
+});
+
+test("KumoDOM built-ins: k-html strips event attributes while rendering allowed markup", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountHtmlPanel } = await import(moduleURL);
+      const { app, state } = mountHtmlPanel("#host");
+      const panel = document.querySelector("#html-panel");
+      const read = () => ({
+        eventAttribute: panel.querySelector("[onclick], [onmouseover]") !== null,
+        text: panel.textContent,
+        emphasis: panel.querySelector("em")?.textContent ?? null,
+        nestedEmphasis: panel.querySelector("strong > em") !== null,
+      });
+      const mounted = read();
+      state.markup = '<em onmouseover="">Second</em>';
+      app.update();
+      const updated = read();
+      state.markup = "";
+      app.update();
+      return {
+        mounted,
+        updated,
+        cleared: panel.textContent === "" && panel.childElementCount === 0,
+        retained: document.querySelector("#html-panel") === panel,
+      };
+    },
+    expected: {
+      mounted: { eventAttribute: false, text: "First item", emphasis: "item", nestedEmphasis: true },
+      updated: { eventAttribute: false, text: "Second", emphasis: "Second", nestedEmphasis: false },
+      cleared: true,
+      retained: true,
+    },
+  });
+});
+
+test("KumoDOM built-ins: k-html stays empty without native sanitization", async () => {
+  await checkBoth({
+    chromiumArgs: ["--disable-blink-features=SanitizerAPI"],
+    scenario: async (moduleURL) => {
+      const { mountHtmlPanel } = await import(moduleURL);
+      const { app, state } = mountHtmlPanel("#host");
+      const panel = document.querySelector("#html-panel");
+      const mountedEmpty = !panel.hasChildNodes();
+      state.markup = "<em>Updated text</em>";
+      app.update();
+      return { sanitizerUnavailable: typeof panel.setHTML !== "function", mountedEmpty, updatedEmpty: !panel.hasChildNodes() };
+    },
+    expected: { sanitizerUnavailable: true, mountedEmpty: true, updatedEmpty: true },
+  });
+});
+
+test("KumoDOM built-ins: k-if retires a keyed row without disturbing its neighbors", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountConditionalRows } = await import(moduleURL);
+      const { app, state, events } = mountConditionalRows("#host");
+      const rows = () => [...document.querySelectorAll("#host li")];
+      const order = () => rows().map(row => row.dataset.row);
+      const [first, third] = rows();
+      const middle = state.rows[1];
+      const mounted = order();
+
+      state.rows.reverse();
+      app.update();
+      const reordered = order();
+      const whileHidden = events.splice(0);
+
+      middle.visible = true;
+      app.update();
+      const shown = order();
+      const second = rows()[1];
+      const created = events.splice(0);
+
+      middle.visible = false;
+      app.update();
+      app.update();
+      const hiddenAgain = order();
+      const detached = !second.isConnected;
+      const retired = events.splice(0);
+
+      middle.visible = true;
+      app.update();
+      const [lastThird, newSecond, lastFirst] = rows();
+      return {
+        mounted, reordered, whileHidden, shown, created, hiddenAgain, detached, retired,
+        finalOrder: order(),
+        remounted: newSecond !== second,
+        neighborsRetained: lastThird === third && lastFirst === first,
+        recreated: events,
+      };
+    },
+    expected: {
+      mounted: ["1", "3"],
+      reordered: ["3", "1"],
+      whileHidden: [],
+      shown: ["3", "2", "1"],
+      created: [["create", true]],
+      hiddenAgain: ["3", "1"],
+      detached: true,
+      retired: [["release", true], ["remove", false]],
+      finalOrder: ["3", "2", "1"],
+      remounted: true,
+      neighborsRetained: true,
+      recreated: [["create", true]],
+    },
+  });
+});
+
+test("KumoDOM built-ins: k-if retained patch cleans the previous DOM before a custom directive", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountConditionalCleanup } = await import(moduleURL);
+      const { app, state, events } = mountConditionalCleanup("#host");
+      const node = document.querySelector("#conditional-cleanup");
+      const child = node.firstElementChild;
+      events.length = 0;
+      state.label = "next";
+      app.update();
+      return { events, retained: node === document.querySelector("#conditional-cleanup") && node.firstElementChild === child };
+    },
+    expected: { events: ["parent-cleanup:previous:true", "directive:next", "after-condition"], retained: true },
+  });
+});
+
+test("KumoDOM built-ins: k-if cuts off later props and retires without repeating patch cleanup", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountConditionalCleanup } = await import(moduleURL);
+      const { app, state, events } = mountConditionalCleanup("#host");
+      const node = document.querySelector("#conditional-cleanup");
+      events.length = 0;
+      state.label = "retire";
+      app.update();
+      return {
+        events,
+        detached: !node.isConnected,
+        skippedWrite: node.getAttribute("data-after") === "previous",
+      };
+    },
+    expected: {
+      events: ["parent-cleanup:previous:true", "directive:retire", "child-cleanup:true", "child-remove:false", "parent-remove:false"],
+      detached: true,
+      skippedWrite: true,
+    },
+  });
+});
+
+test("KumoDOM: form defaults do not overwrite live edits", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountFormDefaults } = await import(moduleURL);
+      const { row, app } = mountFormDefaults("#host");
+      const form = document.querySelector("form");
+      const [text, checkbox] = form.querySelectorAll("input");
+      const option = form.querySelector("option");
+      const attributes = () => [text.getAttribute("value"), checkbox.hasAttribute("checked"), option.hasAttribute("selected")];
+      const live = () => [text.value, checkbox.checked, option.selected];
+      const initial = attributes();
+
+      text.value = "Draft";
+      checkbox.click();
+      option.selected = false;
+      app.update();
+      const afterRefresh = live();
+
+      Object.assign(row, { value: null, checked: false, selected: false });
+      app.update();
+      const removed = attributes();
+      Object.assign(row, { value: "New default", checked: true, selected: true });
+      app.update();
+      const afterChange = live();
+      form.reset();
+      return { initial, afterRefresh, removed, afterChange, reset: live() };
+    },
+    expected: { initial: ["Initial", true, true], afterRefresh: ["Draft", false, false], removed: [null, false, false],
+      afterChange: ["Draft", false, false], reset: ["New default", true, true] },
+  });
+});
+
+test("KumoDOM built-ins: k-show preserves the node and its input across visibility changes and k-keep", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountShowPanel } = await import(moduleURL);
+      const { app, state } = mountShowPanel("#host");
+      const panel = document.querySelector("#show-panel");
+      const input = panel.querySelector("input");
+      const visible = () => panel.isConnected && getComputedStyle(panel).display !== "none";
+      const initial = visible();
+      state.visible = true;
+      app.update();
+      const kept = visible();
+      state.keep++;
+      app.update();
+      const shown = visible();
+      input.value = "Unsaved draft";
+      state.keep++;
+      state.visible = false;
+      app.update();
+      const hidden = !visible() && panel.isConnected && panel.contains(input);
+      state.keep++;
+      state.visible = true;
+      app.update();
+      return {
+        initial, kept, shown, hidden,
+        restored: visible() && document.querySelector("#show-panel input") === input,
+        draft: input.value,
+      };
+    },
+    expected: { initial: false, kept: false, shown: true, hidden: true, restored: true, draft: "Unsaved draft" },
+  });
+});
+
+test("KumoDOM built-ins: k-text retires JSX children and renders literal text including zero", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountLiteralText } = await import(moduleURL);
+      const { app, state, retired } = mountLiteralText("#host");
+      const panel = document.querySelector("#literal-text");
+      const initialChild = panel.querySelector("em");
+      const mounted = initialChild?.textContent ?? null;
+      state.useText = true;
+      app.update();
+      const literal = panel.textContent;
+      const childElements = panel.childElementCount;
+      const removedChild = retired.splice(0);
+      state.text = 0;
+      app.update();
+      const zero = panel.textContent;
+      state.text = "";
+      app.update();
+      const empty = panel.textContent;
+      state.useText = false;
+      app.update();
+      const restored = panel.querySelector("em");
+      return { mounted, literal, childElements, removedChild, zero, empty, repeatedRemoval: retired,
+        restored: restored?.textContent ?? null, newChild: restored !== initialChild,
+        retained: document.querySelector("#literal-text") === panel };
+    },
+    expected: { mounted: "JSX child", literal: "<strong>Plain text</strong>", childElements: 0,
+      removedChild: [true], zero: "0", empty: "", repeatedRemoval: [],
+      restored: "JSX child", newChild: true, retained: true },
+  });
+});
+
+test("KumoDOM built-ins: k-text respects directive order and the false short circuit", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountOrderedText } = await import(moduleURL);
+      const { app, state } = mountOrderedText("#host");
+      const read = () => ["text-before-gate", "text-after-gate"].map(id => document.getElementById(id).textContent);
+      const mounted = read();
+      state.blocked = false;
+      state.label = "Second";
+      app.update();
+      const allowed = read();
+      state.blocked = true;
+      state.label = "Third";
+      app.update();
+      return { mounted, allowed, blockedAgain: read() };
+    },
+    expected: { mounted: ["First", "Fallback"], allowed: ["Second", "Formatted: Second"],
+      blockedAgain: ["Third", "Fallback"] },
+  });
+});
+
+test("KumoDOM built-ins: k-class replaces string and array classes and toggles mapped classes", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountClassPanel } = await import(moduleURL);
+      const { app, state } = mountClassPanel("#host");
+      const read = () => ["class-string", "class-array", "class-map"].map(id =>
+        [...document.getElementById(id).classList].sort());
+      const mounted = read();
+      state.text = "omega";
+      state.tokens = ["theta"];
+      state.selected = false;
+      state.pending = true;
+      app.update();
+      return { mounted, updated: read() };
+    },
+    expected: { mounted: [["alpha", "beta"], ["delta", "gamma"], ["base", "selected"]],
+      updated: [["omega"], ["theta"], ["base", "pending"]] },
+  });
+});
+
+test("KumoDOM built-ins: k-ref clears an object ref when omitted or its node retires", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountObjectRef } = await import(moduleURL);
+      const { app, state, ref } = mountObjectRef("#host");
+      const getNode = () => document.querySelector("#object-ref");
+      const node = getNode();
+      const attached = node !== null && ref.current === node;
+      state.assigned = false;
+      app.update();
+      const omitted = ref.current === null && getNode() === node;
+      state.assigned = true;
+      app.update();
+      const restored = ref.current === node && getNode() === node;
+      state.visible = false;
+      app.update();
+      const retired = ref.current === null && getNode() === null && !node.isConnected;
+      state.visible = true;
+      app.update();
+      return { attached, omitted, restored, retired,
+        newRef: getNode() !== null && getNode() !== node && ref.current === getNode() };
+    },
+    expected: { attached: true, omitted: true, restored: true, retired: true, newRef: true },
+  });
+});
+
+test("KumoDOM built-ins: k-ref releases a callback on replacement and removal", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountCallbackRef } = await import(moduleURL);
+      const { app, state, events } = mountCallbackRef("#host");
+      const node = document.querySelector("#callback-ref");
+      const mounted = events.splice(0);
+      state.label = "Updated";
+      app.update();
+      const patchedWithSameRef = node.textContent === state.label;
+      const sameRef = events.splice(0);
+      state.second = true;
+      app.update();
+      const replaced = events.splice(0).sort();
+      const retained = document.querySelector("#callback-ref") === node;
+      state.visible = false;
+      app.update();
+      const removed = events.splice(0).sort();
+      app.update();
+      return { mounted, patchedWithSameRef, sameRef, replaced, retained, removed, detached: !node.isConnected, repeated: events };
+    },
+    expected: { mounted: ["first:attach"], patchedWithSameRef: true, sameRef: [], replaced: ["first:null", "first:release", "second:attach"],
+      retained: true, removed: ["second:null", "second:release"], detached: true, repeated: [] },
   });
 });
 

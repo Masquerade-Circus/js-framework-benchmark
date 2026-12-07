@@ -1,6 +1,6 @@
 # KumoDOM: viabilidad de las tres ideas prioritarias
 
-**Estado:** el núcleo integra [#1, compilar la diferencia](GEOMETRIA-DEL-CAMBIO.md#diferencia), [#3, agrupar dependencias por regiones](#dependencias-por-regiones) y [#6, separar identidad, orden y almacenamiento](GEOMETRIA-DEL-CAMBIO.md#arquetipos). Las mediciones comparables de rendimiento siguen pendientes. La primera idea determina **qué puede cambiar**, la segunda **cómo localizar grupos de candidatos** y la tercera **cómo encontrar una instancia sin depender de su posición**.
+**Estado:** el núcleo conserva la separación de identidad, orden y almacenamiento (#6), junto con el montaje y los escritores compilados. La selección por diferencia certificada (#1) y el índice inverso de sus consumidores (#3) son antecedentes retirados. Las secciones de viabilidad describen propuestas y sus criterios, no rutas del runtime vigente.
 
 La ruta más corta es montar y reconciliar una vista con clave usando registros por instancia. Sobre esa base se puede evaluar un caso de diferencia compilada sin cargarlo con una jerarquía obligatoria. La jerarquía se justifica aparte, en una vista compuesta que tenga ramas que omitir.
 
@@ -15,10 +15,10 @@ La ruta más corta es montar y reconciliar una vista con clave usando registros 
 ## Implementación actual
 
 - **#6.** El runtime conserva un orden y un `Map` por ámbito. Compara el tipo antes de retener una instancia. Para un reordenamiento real calcula una subsecuencia creciente de posiciones retenidas, con lo que evita mover los nodos de esa subsecuencia. Elimina los registros de evento de los nodos retirados.
-- **#1.** El compilador emite el montaje y los escritores de bloques nativos compatibles dentro de `k-for`. Para saltar el recorrido, exige que la fuente sea un `const` léxico inicializado con un objeto literal y que el bloque lea de forma directa la clave, campos primitivos de la entrada y una igualdad estricta por clave. El compilador conserva la procedencia de `Object.freeze` sobre literales frescos. En la primera aplicación, el runtime verifica el array y los campos propios de las entradas. En actualizaciones posteriores, una forma idéntica y el mismo snapshot ya certificado permiten usar la diferencia. Una fuente que expone la selección mediante un getter, callbacks por entrada en el bloque u otras lecturas opacas impiden la poda. El runtime vuelve al respaldo sin omitir esas lecturas.
-- **#3.** El índice inverso agrupa ámbitos certificados por identidad de la fuente y la propiedad de selección. Cada ámbito aporta su valor observado. El motor aplica las escrituras agrupadas antes de cruzar a trabajo opaco y consulta por clave las instancias anterior y nueva. Las otras regiones reconcilian contra el estado final. El Store del benchmark sigue por esa ruta para su colección mutable y aprovecha el montaje y los escritores compilados.
+- **Bloques compilados.** El compilador emite el montaje y los escritores de bloques nativos compatibles dentro de `k-for`. El runtime recoge los valores de cada fila y compara los enlaces antes de escribir. Los demás casos pasan por el respaldo JSX.
+- **Rutas retiradas.** La selección certificada, el índice inverso de sus consumidores y el registro de escrituras sobre colecciones privadas dejaron de formar parte del compilador y del runtime. `app.update()` conserva la reconciliación sin avisos manuales.
 
-Los tests de Chrome comparan ambos bundles, incluida una vista con dos regiones que comparten la selección. El [perfil CDP](tests/profile-selection.mjs) mide por separado las visitas del bucle de respaldo y las consultas al índice de cada región. En el bundle de producción observó cero visitas y dos consultas por región al cambiar de clave, y cero visitas y consultas al repetirla. El montaje inicial y el reemplazo de la propiedad por un getter recorrieron 10,002 filas en cada caso. La prueba con `MutationObserver` comprueba aparte los efectos en el DOM. Este perfil no mide CPU del benchmark oficial.
+Los tests de Chrome comparan ambos bundles, incluida una vista con dos listas que leen la misma selección. La prueba con `MutationObserver` comprueba qué nodos del DOM cambian. El [perfil histórico](README.md#perfil-histórico-de-la-selección-certificada) documenta el contraste de visitas que existía antes de retirar el atajo.
 
 ## Qué comparten las tres ideas
 
@@ -46,7 +46,7 @@ Si el estado cambia estructura y selección a la vez, un delta de selección ais
 
 ## 3. Agrupar dependencias por regiones
 
-La agrupación por regiones forma parte del alcance aprobado. **El punto de partida es un índice inverso plano**, por identidad de la fuente y propiedad observada, que apunta a regiones lógicas o grupos de enlaces en montajes vigentes. Una región agrupa trabajo por las entradas que consume, con independencia de dónde estén sus nodos en el DOM. La jerarquía por prefijos de la [idea original](GEOMETRIA-DEL-CAMBIO.md#ultrametrica) sigue como alternativa, condicionada a que el ahorro frente al índice plano compense su costo.
+La propuesta partía de **un índice inverso plano**, por identidad de la fuente y propiedad observada, que apuntaba a regiones lógicas o grupos de enlaces en montajes vigentes. Una región agrupa trabajo por las entradas que consume, con independencia de dónde estén sus nodos en el DOM. La jerarquía por prefijos de la [idea original](GEOMETRIA-DEL-CAMBIO.md#ultrametrica) sigue como alternativa de diseño, condicionada a que su ahorro compense el costo.
 
 ### Qué lee la vista y qué escribe una acción
 

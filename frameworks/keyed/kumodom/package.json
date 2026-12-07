@@ -1,9 +1,9 @@
 {
   "name": "js-framework-benchmark-kumodom",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "KumoDOM keyed benchmark",
   "js-framework-benchmark": {
-    "frameworkVersion": "0.0.7",
+    "frameworkVersion": "0.0.8",
     "language": "TypeScript"
   },
   "scripts": {

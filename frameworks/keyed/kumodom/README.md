@@ -1,8 +1,8 @@
 # KumoDOM
 
-KumoDOM busca obtener el mejor rendimiento posible en [js-framework-benchmark](../../../README.md) como framework **keyed**, conservando el comportamiento y el DOM exigidos por la prueba. La apuesta es aprovechar lo que ya sabemos al cambiar el estado: si una etiqueta cambia, el motor debe poder llegar a ella sin recorrer las demás filas.
+KumoDOM es un framework JSX/TSX **keyed** de uso general. En [js-framework-benchmark](../../../README.md), busca reducir el trabajo de renderizado sin cambiar el DOM, la identidad de los nodos ni el comportamiento exigido por la prueba.
 
-**Estado actual:** el runtime monta vistas TSX, reconcilia por clave y delega los eventos al destino de `mount`. El build genera `dist/main.js`. Las pruebas locales y los checks de identidad y CSP pasaron con el bundle actual. El [estado y rendimiento vigentes](ESTADO-Y-RENDIMIENTO.md) reúnen las nueve operaciones frente a VanillaJS e Inferno, el diagnóstico y los pasos siguientes. La ejecución completa de `rebuild-ci` y la meta de superar a Inferno siguen abiertas.
+**Estado actual:** el runtime monta vistas TSX, reconcilia por clave y delega los eventos al destino de `mount`. El build genera `dist/main.js`. Las comprobaciones de identidad y CSP que se citan abajo corresponden a un build anterior. El [estado y rendimiento](ESTADO-Y-RENDIMIENTO.md) reúne las mediciones frente a VanillaJS e Inferno, el diagnóstico y los pasos siguientes. La ejecución completa de `rebuild-ci` y la meta de superar a Inferno siguen abiertas.
 
 La [vista acordada para el benchmark](COMPILACION-Y-VISTA.md#vista-del-benchmark) lee el Store directamente. El framework actualiza la vista al terminar el despacho síncrono de un evento delegado. Para cambios que ocurren fuera de ese despacho, la aplicación llama a `app.update()` sin argumentos.
 
@@ -12,7 +12,7 @@ El [inventario de alcance y API](CAPACIDADES.md#alcance-y-api) reúne los métod
 
 ## Objetivo y criterio de entrega
 
-La entrega debe completar el alcance acordado de KumoDOM: el motor keyed, las actualizaciones tras eventos delegados, las tres ideas aprobadas (#6, #1 y #3), el pase TSX con esbuild y `oxc-parser`, y la vista completa del benchmark. Primero se comprueba que la ruta compilada y la genérica conserven comportamiento, DOM e identidad. Después se comprueba la conformidad keyed y se compara la media geométrica ponderada de CPU con `keyed/vanillajs` e `keyed/inferno`. La meta es superar a Inferno bajo las mismas condiciones de medición.
+El alcance actual incluye el motor keyed, las actualizaciones tras eventos delegados, el pase TSX con esbuild y `oxc-parser`, y la vista completa del benchmark. Primero se comprueba que la ruta compilada y la genérica conserven comportamiento, DOM e identidad. Después se comprueba la conformidad keyed y se compara la media geométrica ponderada de CPU con `keyed/vanillajs` e `keyed/inferno`. La meta es superar a Inferno bajo las mismas condiciones de medición.
 
 **Detenerse antes de completar y verificar ese objetivo equivale a no cumplirlo.** El primer montaje funcional es un hito, no la entrega. Si queda un bloqueo real o la medición no cumple la meta, el objetivo sigue abierto. El [AGENTS.md de la raíz](../../../AGENTS.md) reúne las decisiones vigentes, los límites y las comprobaciones de cierre.
 
@@ -25,9 +25,11 @@ La entrega debe completar el alcance acordado de KumoDOM: el motor keyed, las ac
 
 ## Motor y límites de la especialización
 
-El pase de KumoDOM genera creación directa y escritores para bloques nativos de forma fija dentro de `k-for`. Las formas abiertas conservan el runtime JSX genérico. La ruta de selección sin recorrido requiere una colección y entradas inmutables con procedencia comprobada, una fuente de selección ordinaria y un bloque sin lecturas opacas. El [documento del motor](VIABILIDAD-DEL-MOTOR.md#implementacion-actual) detalla esta prueba. El Store del benchmark conserva sus mutaciones en sitio y usa los escritores compilados con reconciliación keyed. Un clic o una referencia idéntica por sí solos no certifican un cambio aislado.
+El pase de KumoDOM genera código de montaje y escritores para bloques nativos de forma fija dentro de `k-for`. El compilador toma la clave y los enlaces de las expresiones del JSX, sin exigir campos concretos ni claves consecutivas. Las formas abiertas usan el runtime JSX genérico. El motor reconcilia por clave y valor, incluso si la aplicación modifica los datos en sitio. La selección certificada y el registro de escrituras certificadas se retiraron. El [documento del motor](VIABILIDAD-DEL-MOTOR.md#implementacion-actual) distingue las rutas vigentes de sus antecedentes.
 
 Para las listas mutables de forma fija, el compilador recoge las claves y los enlaces en un búfer plano que reutiliza la región. Si las claves y la forma coinciden por posición, cada fila usa su registro montado sin reconstruir el índice. Si cambia la estructura, el reconciliador consume el mismo búfer y valida las claves antes de tocar las filas. Los escritores comparan los escalares con lo aplicado. Los enlaces mutables se siguen revisando, aunque los [callbacks con capturas conservables](#callbacks-delegados-compartidos) ya no se recrean por fila.
+
+Un bloque compilado admite hijos dinámicos que producen texto o JSX. Si una directiva sustituye el renderizador de `k-for` y la lista pasa al runtime genérico, KumoDOM conserva el nodo de cada fila que mantiene su clave, tipo y ámbito de hermanos.
 
 ### Identidad y movimiento
 
@@ -94,15 +96,9 @@ La [prueba diferencial](tests/browser-contract.test.mjs) ejecuta los mismos clic
 
 En Linux, con Node.js `24.18.0` y Chrome `157.0.8103.50`, el build, el typecheck y `node --check dist/main.js` terminaron con código `0`. Pasaron **12 de 12** casos de navegador. La [unidad que ejecutó build, tipos y pruebas](../../../tmp/kumodom-shared-handlers-pkMfSB/browser-contract.log) registró un pico de 396.2 MiB sin swap. El SHA-256 de `dist/main.js` verificado es `125d0515fb0b1e45b1d70a1d2c14275a654f38b2498a0c97ac32b8d7c731facc`.
 
-### Perfil de la selección certificada
+### Perfil histórico de la selección certificada
 
-El perfil usa un Chrome dedicado y lo cierra al terminar. Desde la raíz, con `webdriver-ts` instalado y el directorio `tmp` disponible:
-
-```sh
-TMPDIR="$PWD/tmp" CHROME_BINARY=/usr/bin/google-chrome node frameworks/keyed/kumodom/tests/profile-selection.mjs
-```
-
-CDP cuenta las visitas del colector de filas y las consultas keyed del bundle minificado de producción, sin instrumentar el código de la aplicación. En Chrome `157.0.8103.50` se obtuvieron estos conteos:
+La selección certificada y su perfil CDP se retiraron. Estos conteos corresponden al build anterior del fixture, no al runtime vigente:
 
 | Operación | Visitas a filas | Claves consultadas en la región de 10,000 paneles | Claves consultadas en la región resumen |
 | --- | ---: | --- | --- |
@@ -112,7 +108,7 @@ CDP cuenta las visitas del colector de filas y las consultas keyed del bundle mi
 | Repetición de `9999` | 0 | Ninguna | Ninguna |
 | Respaldo tras instalar un getter | 10,002 | Ninguna | Ninguna |
 
-El límite se aplica al índice de cada región. Los dos ámbitos comparten la fuente y la propiedad de selección, pero cada ámbito consulta su propio índice. El perfil cuenta operaciones, no mide rendimiento comparativo de CPU.
+En ese build, el límite se aplicaba por región. Los dos ámbitos compartían la fuente y la propiedad de selección, y cada ámbito consultaba su propio índice. El perfil contó operaciones y no midió rendimiento comparativo de CPU.
 
 Primero se comprueba el comportamiento y la identidad de los nodos. Cuando la implementación esté completa, desde la raíz del repositorio:
 

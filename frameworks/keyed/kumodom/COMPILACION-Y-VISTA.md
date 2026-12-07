@@ -141,13 +141,7 @@ La verificación compara una vista ajena al benchmark con y sin la especializaci
 
 #### Escrituras certificadas sobre una colección privada
 
-El build normal de KumoDOM puede omitir el recorrido de un `k-for` cuando el compilador demuestra que la lista nace de un `const` literal privado del módulo, tiene claves únicas y un orden fijo, y sus filas solo leen campos primitivos propios. La regla cubre asignaciones de cadenas y concatenaciones con cadenas literales en índices literales válidos o índices calculados a partir de identificadores y operaciones admitidas. Para un índice calculado, el campo escrito debe ser una propiedad propia de tipo cadena en todas las filas. La regla descarta llamadas dentro del índice, referencias opacas y escrituras dentro del JSX. También exige que el descriptor viaje al `mount` del runtime por JSX nativo, sin que se exporte el componente ni se entregue la vista a otro componente o consumidor.
-
-El código generado registra cada índice después de escribirlo. El runtime acumula esas marcas hasta aplicar la vista, las deduplica y recorre los índices en orden de fila. Si ninguno cambió, omite el recorrido. Al montar, cambiar de consumidor o perder la correspondencia entre las filas y sus bloques, reconcilia antes de volver a confiar en las marcas. `app.update()` y los callbacks conservan el mismo contrato síncrono y no reciben avisos nuevos.
-
-El compilador evalúa el índice calculado una sola vez. Si el resultado no es un entero numérico dentro del rango, el runtime desactiva el registro de esa colección antes de resolver la propiedad. JavaScript conserva el acceso original, incluidas sus conversiones o excepciones. Desde ese momento, la colección vuelve a la reconciliación general.
-
-La expresión `store.data` de la tabla sigue por la ruta general: la regla no certifica propiedades de objetos importados ni infiere escrituras entre módulos.
+**Antecedente retirado.** El compilador registraba los índices escritos en colecciones privadas con claves y orden fijos. El runtime deduplicaba esas marcas y aplicaba los valores en orden de fila. Nunca se generaron marcas para `store.data`, que recibe escrituras en otro módulo. El compilador actual ya no instrumenta escrituras y las listas se reconcilian al aplicar la vista.
 
 ### Alternativa si se necesita Bun
 

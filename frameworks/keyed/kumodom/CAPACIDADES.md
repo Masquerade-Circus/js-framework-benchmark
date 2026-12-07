@@ -21,15 +21,24 @@ KumoDOM es un framework declarativo de JSX/TSX para el DOM. La aplicación decla
 | Eventos JSX, como `onclick` | [Delegar el manejo al destino de `mount`](#eventos-delegados). KumoDOM ejecuta los callbacks síncronos declarados y actualiza el montaje al finalizar el despacho, en el mismo turno. |
 | `key` | Identificar una instancia por clave, tipo y ámbito de hermanos. Al reordenar, se mueven los mismos nodos. La clave no se escribe en el DOM. |
 | `k-for={colección}` | Declarar una región repetida. La función hija produce la vista con clave de cada entrada. |
+| `k-if={condición}` | Omitir el elemento cuando la condición es falsa. Si estaba montado, retira y limpia su subárbol. Volver a mostrarlo monta un nodo nuevo. |
+| `k-show={condición}` | Ocultar con `display: none` sin desmontar. Al mostrar, restaura el `display` anterior. |
+| `k-text={valor}` | Sustituir los hijos por texto literal, incluido `0`. `null`, `undefined` y `""` dejan el contenido vacío. |
+| `k-class={clases}` | Reemplazar la clase con una cadena o un array de cadenas, o alternar los tokens de un mapa condicional sobre la clase base. Cada condición puede ser una función sin argumentos. |
+| `k-html={marcado}` | Sustituir los hijos por [marcado HTML saneado](#directivas-incorporadas). |
+| `k-ref={referencia}` | Asignar `.current` o llamar al callback `(dom, vnode)` con el DOM del elemento montado. |
+| `directive(name, callback)` | Registrar una [directiva personalizada](#objetivo-directivas-personalizadas) para elementos JSX. El nombre `format` corresponde a la prop `k-format`. |
+| `k-keep={token}` | Omitir el parche del elemento y su subárbol mientras el token conserve el mismo valor. |
+| `k-create`, `k-update`, `k-cleanup`, `k-remove` | Ejecutar los [callbacks del ciclo de vida](#ciclo-de-vida-de-vnodes) de un elemento. |
 | Expresiones JSX | Enlazar datos con texto, atributos, clases y propiedades. Por ejemplo, `{row.label}` no requiere declarar `k-link`. |
 
 El motor contempla creación de nodos, montaje, actualización de propiedades y condiciones, y desmontaje con limpieza de recursos. El nombre y la firma de un método público de desmontaje siguen abiertos. Los componentes anidados, fragmentos, formularios, SVG y diagnósticos forman parte del [diseño para una v1 de uso general](#v1-de-uso-general).
 
-Las [tres ideas aprobadas para implementación](VIABILIDAD-DEL-MOTOR.md) son la separación de identidad, orden y almacenamiento (#6), la emisión de diferencias compiladas (#1) y el índice inverso plano de dependencias por regiones (#3). La reconciliación por clave cubre los casos en que el compilador no puede demostrar el cambio completo. `jsx` y `jsxs` son entradas del runtime genérico. La aplicación no tiene que llamarlas.
+El motor separa identidad, orden y almacenamiento por ámbito y el compilador emite bloques y escritores para vistas compatibles. La selección por diferencia certificada y el registro de escrituras certificadas se retiraron. Las listas conservan la reconciliación por clave y valor. `jsx` y `jsxs` son entradas del runtime genérico. La aplicación no tiene que llamarlas. Véase el [estado de la implementación](VIABILIDAD-DEL-MOTOR.md#implementacion-actual).
 
 La [ruta de compilación elegida](COMPILACION-Y-VISTA.md#herramientas-de-compilacion) usa un plugin de esbuild con `oxc-parser` para transformar el TSX antes de transpilarlo. esbuild empaqueta y minifica. `tsc --noEmit` comprueba tipos por separado. `Bun.build` y `Bun.Transpiler` quedan como alternativa futura.
 
-La aplicación puede usar su propio estado sin `linkState()`. Los métodos del Store del benchmark pertenecen a esa aplicación. Los avisos y rangos de v3, como `updateRange`, son antecedentes de rutas internas, no métodos públicos de KumoDOM. La [extensión mediante directivas personalizadas](#objetivo-directivas-personalizadas) se mantiene como objetivo con una API aún abierta.
+La aplicación puede usar su propio estado sin `linkState()`. Los métodos del Store del benchmark pertenecen a esa aplicación. Los avisos y rangos de v3, como `updateRange`, son antecedentes de rutas internas, no métodos públicos de KumoDOM.
 
 <a id="eventos-delegados"></a>
 
@@ -58,7 +67,7 @@ Crear e insertar son operaciones distintas. El descriptor JSX todavía no posee 
 
 ### 2. Propiedades y enlaces
 
-Cada enlace usa el escritor adecuado. Si la ruta necesita deduplicar escrituras, el enlace conserva el último valor efectivo aplicado o lo obtiene de una fuente equivalente. Los controles de formulario pueden requerir observar el estado actual del navegador. La identidad de un objeto mutable de props no prueba que sus valores sigan iguales.
+Cada enlace usa el escritor adecuado. Si la ruta necesita deduplicar escrituras, el enlace conserva el último valor efectivo aplicado o lo obtiene de una fuente equivalente. KumoDOM aplica `value` como atributo ordinario y `checked` y `selected` como atributos booleanos por presencia. El navegador gestiona el estado vivo de los controles. La identidad de un objeto mutable de props no prueba que sus valores sigan iguales.
 
 | Operación | Ruta propuesta | Diagramas |
 | --- | --- | --- |
@@ -66,7 +75,6 @@ Cada enlace usa el escritor adecuado. Si la ruta necesita deduplicar escrituras,
 | Actualizar una propiedad | Escribir directamente si ya consta el cambio efectivo. En otro caso, comparar primero. Conservar el nodo y sus propiedades ajenas al cambio. | [HTML](tmp/x-robot/kd-actualizar-propiedad.html) · [SVG](tmp/x-robot/kd-actualizar-propiedad.svg) · [Mermaid](tmp/x-robot/kd-actualizar-propiedad.mmd) · [PlantUML](tmp/x-robot/kd-actualizar-propiedad.puml) · [JSON](tmp/x-robot/kd-actualizar-propiedad.json) |
 | Quitar una propiedad | Deshacer el efecto anterior según su tipo. Una prop omitida también puede requerir limpieza. Un efecto que el motor no puso queda intacto. | [HTML](tmp/x-robot/kd-quitar-propiedad.html) · [SVG](tmp/x-robot/kd-quitar-propiedad.svg) · [Mermaid](tmp/x-robot/kd-quitar-propiedad.mmd) · [PlantUML](tmp/x-robot/kd-quitar-propiedad.puml) · [JSON](tmp/x-robot/kd-quitar-propiedad.json) |
 | Aplicar atributos | Manejar atributos ordinarios, booleanos por presencia, `aria-*` y `data-*`. `disabled={false}` retira `disabled`. `aria-hidden={false}` expresa el texto `"false"`. | [HTML](tmp/x-robot/kd-atributos.html) · [SVG](tmp/x-robot/kd-atributos.svg) · [Mermaid](tmp/x-robot/kd-atributos.mmd) · [PlantUML](tmp/x-robot/kd-atributos.puml) · [JSON](tmp/x-robot/kd-atributos.json) |
-| Aplicar una propiedad viva | Escribir `value`, `checked` o `selected` donde corresponde. Al soltar el control, aplicar la política del campo. Quitar el atributo no equivale a cambiar la propiedad viva. | [HTML](tmp/x-robot/kd-propiedad-viva.html) · [SVG](tmp/x-robot/kd-propiedad-viva.svg) · [Mermaid](tmp/x-robot/kd-propiedad-viva.mmd) · [PlantUML](tmp/x-robot/kd-propiedad-viva.puml) · [JSON](tmp/x-robot/kd-propiedad-viva.json) |
 | Cambiar clases | Aplicar un token conocido, como `danger`, sin tocar los demás. Si la vista controla toda la cadena, comparar y aplicar el valor completo. | [HTML](tmp/x-robot/kd-clases.html) · [SVG](tmp/x-robot/kd-clases.svg) · [Mermaid](tmp/x-robot/kd-clases.mmd) · [PlantUML](tmp/x-robot/kd-clases.puml) · [JSON](tmp/x-robot/kd-clases.json) |
 | Cambiar estilos | Escribir solo la declaración conocida y retirar las que desaparezcan. Si se admite un objeto, definir unidades y propiedades personalizadas. Comparar valores, no la identidad de un objeto mutable. | [HTML](tmp/x-robot/kd-estilos.html) · [SVG](tmp/x-robot/kd-estilos.svg) · [Mermaid](tmp/x-robot/kd-estilos.mmd) · [PlantUML](tmp/x-robot/kd-estilos.puml) · [JSON](tmp/x-robot/kd-estilos.json) |
 | Registrar, actualizar o quitar eventos | Asociar el callback al nodo y reutilizar el listener [delegado en el destino](#eventos-delegados) mientras sea compatible. | Esquema previo de registro: [HTML](tmp/x-robot/kd-eventos.html) · [SVG](tmp/x-robot/kd-eventos.svg) · [Mermaid](tmp/x-robot/kd-eventos.mmd) · [PlantUML](tmp/x-robot/kd-eventos.puml) · [JSON](tmp/x-robot/kd-eventos.json) |
@@ -114,15 +122,42 @@ Estas operaciones completan el contrato de un motor de interfaz general. El benc
 | Crear y actualizar SVG | Resolver el namespace en el ámbito de inserción, incluido `foreignObject`. Mantener el nombre correcto de atributos como `viewBox`. | [HTML](tmp/x-robot/kd-svg.html) · [SVG](tmp/x-robot/kd-svg.svg) · [Mermaid](tmp/x-robot/kd-svg.mmd) · [PlantUML](tmp/x-robot/kd-svg.puml) · [JSON](tmp/x-robot/kd-svg.json) |
 | Validar y diagnosticar | Identificar destinos inválidos, tipos no admitidos y claves duplicadas en su ámbito. Evitar diagnósticos costosos dentro del tramo de escritura cuando sea posible. Documentar límites del respaldo de cada API. | [HTML](tmp/x-robot/kd-diagnosticos.html) · [SVG](tmp/x-robot/kd-diagnosticos.svg) · [Mermaid](tmp/x-robot/kd-diagnosticos.mmd) · [PlantUML](tmp/x-robot/kd-diagnosticos.puml) · [JSON](tmp/x-robot/kd-diagnosticos.json) |
 
-Quedan fuera por ahora SSR e hidratación, portales, router, store propio, contexto global, concurrencia, virtualización, transiciones, inserción de HTML y herramientas avanzadas de desarrollo.
+Quedan fuera por ahora SSR e hidratación, portales, router, store propio, contexto global, concurrencia, virtualización, transiciones y herramientas avanzadas de desarrollo.
+
+<a id="directivas-incorporadas"></a>
+
+### Directivas incorporadas
+
+Las directivas se aplican en orden de props. Si una directiva personalizada devuelve `false` antes de `k-if`, `k-text` o `k-html`, esa directiva incorporada se omite para ese parche. Si se alcanza un `k-if` falso, el motor omite las props restantes y retira el elemento con su subárbol. `k-keep` con token igual omite todo el parche, incluidas las directivas incorporadas. `k-text` y `k-html` sustituyen los hijos declarados, incluso la función hija de `k-for`. Si ambas se alcanzan en el mismo parche, la última define el contenido. Para que `k-show` controle un elemento con `style` propio, declara `style` antes de `k-show`.
+
+`k-html` usa el método seguro `Element.setHTML()` en un documento separado. Admite un subconjunto de HTML de texto, encabezados y listas, con los atributos `dir`, `lang` y `title`. Quedan fuera el marcado activo, los enlaces, los recursos externos y los atributos de evento. Si el navegador no ofrece este método, `k-html` deja el contenido vacío, sin respaldo basado en HTML crudo. `k-text` y `k-html` tampoco escriben contenido en `script` ni en `style`.
+
+`k-ref` se asocia tras aplicar el DOM del parche. La asociación se conserva mientras se mantengan el nodo y la referencia. Al retirar, cambiar u omitir una referencia, el motor pone `.current` en `null` si aún apunta a ese nodo. Para un callback, llama a `(null, vnode)` con el VNode de la asociación y ejecuta la limpieza que el callback devolvió. `ref` sin prefijo sigue sin ser una API del motor.
+
+`k-model`, `k-style` y los alias `v-*` quedan fuera. El [fixture de navegador](tests/panels.tsx) permite probar las seis directivas con y sin el pase de compilación. Usa los casos `KumoDOM built-ins:` de [`browser-contract.test.mjs`](tests/browser-contract.test.mjs) con un filtro por nombre y el [límite de memoria local](README.md#rendimiento-y-límite-de-memoria).
 
 ### Objetivo: directivas personalizadas
 
-KumoDOM debe permitir que las aplicaciones y bibliotecas definan directivas reutilizables y las apliquen como atributos en JSX. Una directiva podrá agregar comportamiento a un nodo recién montado, como darle foco, transformar un dato antes de mostrarlo, como formatear una fecha, o transformar la estructura declarada de una región, como repetir una vista por entrada con clave.
+El objetivo a largo plazo es ofrecer compatibilidad con la API pública documentada de Valyrian.js. KumoDOM 0.0.8 integra el registro de directivas personalizadas y el ciclo de vida de VNodes de elementos JSX, con Valyrian.js 9.3.3 como referencia. Las directivas de KumoDOM usan el prefijo `k-`. La API de ciclo de vida de componentes y los alias `v-*` quedan fuera de esta versión.
 
-`k-for` es la directiva estructural incorporada al núcleo. `k-focus` y `k-format-date` ilustran lo que una aplicación podría crear tras definir una API de registro. Esa API y esos ejemplos siguen fuera de la implementación.
+**Registro y ejecución.** Importa `directive` del mismo módulo que `mount` y registra el nombre sin prefijo, por ejemplo, `directive("format", callback)` para usar `k-format={formato}` en JSX. El motor consume esa prop y no la escribe como atributo del DOM. Cada directiva tiene un único callback `(value, vnode, oldProps)`. `value` es el valor declarado, `vnode` es el VNode actual con acceso a su propio `dom` y `oldProps` contiene las últimas props aplicadas. Al crear, `oldProps` es `undefined`, que representa la misma ausencia que `null`.
 
-El acceso declarativo a nodos queda para la futura directiva `k-ref`. Por ahora, `ref` no es una prop reservada ni una API de referencias del motor.
+El callback puede modificar `vnode.children` antes de que el motor reconcilie los hijos. También puede cambiar el valor de una prop del mismo VNode antes de que el motor la recorra, incluso si esa prop corresponde a otra directiva. La directiva se ejecuta al crear y en cada parche efectivo, aunque su valor no cambie. Si devuelve `false`, KumoDOM conserva el efecto de las props y directivas que ya recorrió, omite las que siguen y reconcilia los hijos. `k-focus` y `k-format-date` son ejemplos de directivas que la aplicación puede definir. Los nombres de las directivas incorporadas están reservados.
+
+**Límite de compatibilidad.** Navegar desde `vnode.dom` mediante `previousElementSibling` para leer el `.vnode` del hermano es un antipatrón y queda fuera del contrato. Depende de un detalle interno que Valyrian.js no documenta como comportamiento público. La exclusión se refiere al acceso al VNode ajeno, no a la navegación nativa del DOM. KumoDOM no necesita materializar VNodes de hermanos ni cambiar su ruta compilada para sostener ese acceso.
+
+#### Ciclo de vida de VNodes
+
+| Callback | Cuándo se ejecuta |
+| --- | --- |
+| `k-create(vnode)` | Tras el primer montaje, con el DOM final del parche síncrono. Puede devolver una función de limpieza. |
+| `k-update(vnode, oldProps)` | Tras cada actualización efectiva, con el DOM final del parche síncrono. También se ejecuta si el elemento pasa de no tener hijos a tenerlos. Puede devolver una función de limpieza. |
+| `k-cleanup(vnode)` | Antes de aplicar un parche efectivo al VNode anterior o antes de retirar su DOM. En esa misma fase se ejecuta la función de limpieza que devolvió `k-create` o `k-update`, sin un orden relativo garantizado entre ambas limpiezas. |
+| `k-remove(vnode)` | Después de separar del DOM el subárbol retirado. |
+
+Al retirar un subárbol, KumoDOM ejecuta las limpiezas pendientes de descendientes a ancestro con el subárbol todavía montado. Si `k-if` retira un elemento durante su parche, la limpieza previa del elemento ya se ejecutó y el motor no la repite. Después de separar el subárbol, `k-remove` se ejecuta de descendientes a ancestro también en ese caso. Reordenar una instancia que conserva su clave, tipo y ámbito no la retira ni la vuelve a crear. Si `Object.is` compara como iguales dos tokens declarados en `k-keep`, el motor conserva el último parche aplicado y omite el ciclo de vida y las directivas de ese subárbol hasta que cambie el token o se retire el subárbol. Los enlaces de eventos delegados de un bloque compilado pueden actualizar su registro o su contexto sin volver a aplicar el DOM del bloque.
+
+**Rendimiento.** El plugin conserva la ruta compilada para los bloques que puede especializar sin materializar VNodes ni guardar props previas por fila. Los elementos que usan directivas personalizadas, callbacks de ciclo de vida o las seis directivas nuevas se resuelven en el runtime genérico. La meta del proyecto sigue siendo superar a `keyed/inferno` en la media geométrica ponderada de CPU del benchmark oficial.
 
 <a id="optimizacion-interna-del-motor"></a>
 

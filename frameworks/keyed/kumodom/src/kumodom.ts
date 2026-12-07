@@ -1,5 +1,8 @@
-import { Fragment, jsx, type JSX, type Component, type Key, type Props, type View } from "./jsx-runtime";
-export { jsx as element } from "./jsx-runtime";
+import { Fragment, jsx, type JSX, type Component, type Key, type Props, type View, type VNode, type Cleanup, type RepeatChild, type Ref } from "./jsx-runtime";
+export { jsx as element, type VNode, type Ref, type ClassBinding } from "./jsx-runtime";
+
+export type Directive = (value: unknown, vnode: VNode, oldProps?: Props) => false | void;
+type Lifecycle = { vnode: VNode; cleanup?: (vnode: VNode) => void; remove?: (vnode: VNode) => void; dispose?: Cleanup };
 
 type Parent = Element | DocumentFragment;
 type Scope = { order: Instance[]; keys: Map<Key, Instance> };
@@ -13,36 +16,21 @@ type Writer = (node: Element, value: unknown, previous: unknown, events: Events,
 type BlockRecord = { shape: Shape; nodes: Element[]; values: unknown[]; bulk?: BulkRows };
 type Shape = {
   create: (doc: Document) => { root: Element; nodes: Element[] };
-  writers: Writer[];
+  width: number;
   apply: (record: BlockRecord, values: unknown[], offset: number, events: Events, fresh?: boolean) => void;
   inert: boolean;
   eventSlots: { index: number; type: string }[];
   childSlots: number[];
   describe: (values: unknown[]) => JSX.Element;
 };
-type Selection = {
-  source: object;
-  property: string;
-  collection: unknown;
-  selected?: unknown;
-  fields: string[];
-  shape: Shape;
-  slot: number;
-  yes: unknown;
-  no: unknown;
-};
 type Region = {
   scope: Scope;
-  selection: Selection | null;
   snapshot?: unknown[];
   bulk?: BulkRows;
-  certified?: { journal: ReturnType<typeof certifiedWrites>; owner: symbol; shape: Shape; collection: unknown[] };
 };
-type FixedRows = { type: string; shape: Shape; collect: (row: unknown, values: unknown[], offset: number) => Key;
-  journal?: ReturnType<typeof certifiedWrites> };
+type FixedRows = { type: string; shape: Shape; collect: (row: unknown, values: unknown[], offset: number) => Key };
 type FixedEntries = { type: string; shape: Shape; values: unknown[]; count: number; width: number; bulk?: BulkRows };
-type RegionView = JSX.Element & { selection?: Selection; fixed?: FixedRows };
-type Consumers = { regions: Set<Region>; samples: Map<Region, unknown> };
+type CompiledRepeat = { fixed: FixedRows; collection: unknown; render: unknown };
 type BlockView = JSX.Element & { shape: Shape; values: unknown[] };
 type Instance = {
   type: JSX.Element["type"] | null;
@@ -52,43 +40,52 @@ type Instance = {
   last: ChildNode;
   children?: Scope;
   props?: Props;
+  directiveAttrs?: Set<string>;
+  lifecycle?: Lifecycle;
+  omitted?: true;
+  showReset?: Cleanup;
+  classReset?: Cleanup;
+  ref?: { value: Ref; release: Cleanup };
   block?: BlockRecord;
   region?: Region;
-  selection?: Selection;
 };
 
 const mounted = new WeakSet<Element>();
-const frozenLiterals = new WeakSet<object>();
-const freeze = Object.freeze;
 const newScope = (): Scope => ({ order: [], keys: new Map() });
+const internalProps = new Set(["children", "key", "k-for", "k-keep"]);
+const lifecycleProps = new Set(["k-create", "k-update", "k-cleanup", "k-remove"]);
+const builtInProps = new Set(["k-if", "k-show", "k-text", "k-class", "k-html", "k-ref"]);
+const directives = new Map<string, Directive>();
 
-// Compiler-only: the argument is a fresh array/object literal, never an alias or proxy.
-export function freezeLiteral(fn: typeof freeze, receiver: unknown, literal: object) {
-  const result = Reflect.apply(fn, receiver, [literal]);
-  if (fn === freeze && result === literal && Object.isFrozen(literal)) {
-    frozenLiterals.add(literal);
+export function directive(name: string, callback: Directive): void {
+  if (typeof name !== "string" || name.length === 0 || typeof callback !== "function") {
+    throw new TypeError("KumoDOM needs a directive name and callback");
   }
-  return result;
+  const prop = `k-${name}`;
+  if (internalProps.has(prop) || lifecycleProps.has(prop) || builtInProps.has(prop)) {
+    throw new TypeError(`KumoDOM reserves ${prop}`);
+  }
+  directives.set(prop, callback);
 }
 
 const childSlots = new WeakMap<Element, Scope>();
 
 export function defineBlock(
   create: Shape["create"], names: (string | null)[], describe: Shape["describe"], locate: ((root: Element) => Element[]) | undefined,
-  bind: (writers: Writer[]) => Shape["apply"],
+  bind: (writers: (Writer | null)[]) => Shape["apply"],
   shared: Record<number, SharedCallback> = {},
 ): Shape {
   const eventSlots: Shape["eventSlots"] = [];
   const sharedSlots = new Map(Object.entries(shared).map(([i, invoke]) => [Number(i), invoke]));
   const dynamicChildren: number[] = [];
   const templates = new WeakMap<Document, Element>();
-  const writers = names.map((name, index): Writer => {
-      if (name === "k-keep") return () => {};
+  const writers = names.map((name, index): Writer | null => {
+      if (name === "k-keep") {
+        // The generated guard still uses this value slot, but never calls a writer for it.
+        return null;
+      }
       if (name !== null) {
-        if (/^on/i.test(name)) {
-          if (name !== name.toLowerCase()) {
-            return () => {};
-          }
+        if (name.startsWith("on")) {
           const type = name.slice(2);
           eventSlots.push({ index, type });
           const invoke = sharedSlots.get(index);
@@ -96,18 +93,12 @@ export function defineBlock(
             // The generated writer calls this once per mounted slot. Dispatch reads the applied value.
             return (node, _, __, events, bulk, applied) => events.set(node, type, { invoke, values: applied!, index }, bulk);
           }
-          return (node, value, previous, events, bulk) => {
-            if (value !== previous) {
-              events.set(node, type, typeof value === "function" ? (value as Callback) : null, bulk);
-            }
-          };
+          // The generated patch calls ordinary event writers only when the binding changes.
+          return (node, value, _previous, events, bulk) => events.set(node, type, typeof value === "function" ? (value as Callback) : null, bulk);
         }
-        if (name !== "value" && name !== "checked" && name !== "selected") {
-          const attr = name === "className" ? "class" : name;
-          const isBoolean = booleanAttrs.has(attr.toLowerCase());
-          return (node, value) => writeAttribute(node, attr, isBoolean, value);
-        }
-        return (node, value, previous, events) => writeProp(node, name, value, previous, events);
+        const attr = name === "className" ? "class" : name;
+        const isBoolean = booleanAttrs.has(attr.toLowerCase());
+        return (node, value) => writeAttribute(node, attr, isBoolean, value);
       }
       dynamicChildren.push(index);
       // A dynamic child can still be an arbitrary View. The static DOM around it is shared.
@@ -162,7 +153,7 @@ export function defineBlock(
     inert: !!locate,
     eventSlots,
     childSlots: dynamicChildren,
-    writers,
+    width: names.length,
     apply: bind(writers),
   };
 }
@@ -171,101 +162,22 @@ export function block(type: string, shape: Shape, values: unknown[], key: Key): 
   return { type, key, shape, values, props: {} };
 }
 
-export function repeated(type: string, props: Props, fixed: FixedRows, selection?: Omit<Selection, "collection">): RegionView {
-  return { ...jsx(type, props), fixed, selection: selection && { ...selection, collection: props["k-for"] } };
+const compiledRepeats = new WeakMap<JSX.Element, CompiledRepeat>();
+
+export function repeated(type: string, props: Props, fixed: FixedRows): JSX.Element {
+  const view = jsx(type, props);
+  compiledRepeats.set(view, { fixed, collection: props["k-for"], render: props.children });
+  return view;
 }
 
-// Compiler-only: every candidate is an index in a private, fixed-order literal.
-export function certifiedWrites() {
-  let owner: symbol | undefined;
-  let dirty: Set<number> | null = new Set();
-  return {
-    get enabled() { return dirty !== null; },
-    checkIndex(index: unknown, length: number) {
-      // Unsupported property access can coerce a key or expose the array via a prototype getter.
-      // Disable before JS performs that access, and never trust the journal again for this array.
-      if (!(typeof index === "number" && index >= 0 && index < length && index % 1 === 0)) {
-        dirty = null;
-        owner = undefined;
-      }
-    },
-    mark(index: number) { dirty?.add(index); },
-    pending(ticket: symbol) { return owner === ticket ? dirty : null; },
-    applied(ticket: symbol) { if (dirty) { owner = ticket; dirty.clear(); } },
-  };
-}
-
-// Index of logical consumers. Each region owns an independent index of mounted keys.
-class Dependencies {
-  private sources = new WeakMap<object, Map<string, Consumers>>();
-  private dirty = new Set<Consumers>();
-
-  add(region: Region, info: Selection) {
-    let properties = this.sources.get(info.source);
-    if (!properties) {
-      this.sources.set(info.source, (properties = new Map()));
-    }
-    let group = properties.get(info.property);
-    if (!group) {
-      properties.set(info.property, (group = { regions: new Set(), samples: new Map() }));
-    }
-    group.regions.add(region);
-  }
-
-  remove(region: Region) {
-    const info = region.selection;
-    if (info) {
-      const properties = this.sources.get(info.source);
-      const group = properties?.get(info.property);
-      group?.samples.delete(region);
-      group?.regions.delete(region);
-      if (group?.regions.size === 0) {
-        properties?.delete(info.property);
-      }
-      region.selection = null;
-    }
-  }
-
-  invalidate(region: Region, selected: unknown, events: Events) {
-    const info = region.selection!;
-    const group = this.sources.get(info.source)?.get(info.property);
-    if (!group?.regions.has(region) || Object.is(info.selected, selected)) {
-      return;
-    }
-    if (this.dirty.size && !this.dirty.has(group)) {
-      this.flush(events);
-    }
-    group.samples.set(region, selected);
-    this.dirty.add(group);
-  }
-
-  flush(events: Events) {
-    if (this.dirty.size === 0) {
-      return;
-    }
-    for (const group of this.dirty) {
-      for (const [region, selected] of group.samples) {
-        const info = region.selection!;
-        if (info.selected !== selected) {
-          for (const [key, value] of [[info.selected, info.no], [selected, info.yes]]) {
-            const entry = region.scope.keys.get(key as Key)?.block;
-            if (entry) {
-              entry.shape.writers[info.slot](entry.nodes[info.slot], value, entry.values[info.slot], events);
-              entry.values[info.slot] = value;
-            }
-          }
-        }
-        info.selected = selected;
-      }
-      group.samples.clear();
-    }
-    this.dirty.clear();
-  }
+function compiledRepeat({ view, collection, render }: { view: JSX.Element; collection: unknown; render: unknown }) {
+  const compiled = compiledRepeats.get(view);
+  return compiled && compiled.collection === collection && compiled.render === render ? compiled : null;
 }
 
 class Events {
   private listeners = new Map<string, { handlers: WeakMap<Element, Handler | ScopedHandlers>; count: number; dispatch: EventListener }>();
-  readonly dependencies = new Dependencies();
+  afterPatch?: (() => void)[];
   private target: Element;
   private update: () => void;
 
@@ -372,8 +284,8 @@ class Events {
 }
 
 const booleanAttrs = new Set([
-  "allowfullscreen", "autofocus", "autoplay", "controls", "default", "disabled", "formnovalidate",
-  "hidden", "inert", "loop", "multiple", "muted", "nomodule", "novalidate", "open", "playsinline", "readonly", "required", "reversed",
+  "allowfullscreen", "autofocus", "autoplay", "checked", "controls", "default", "disabled", "formnovalidate",
+  "hidden", "inert", "loop", "multiple", "muted", "nomodule", "novalidate", "open", "playsinline", "readonly", "required", "reversed", "selected",
 ]);
 
 function writeProp(node: Element, name: string, value: unknown, previous: unknown, events: Events) {
@@ -382,15 +294,6 @@ function writeProp(node: Element, name: string, value: unknown, previous: unknow
     if (previous !== value && name === name.toLowerCase()) {
       events.set(node, name.slice(2), typeof value === "function" ? (value as Callback) : null);
     }
-  } else if (name === "value" && (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement)) {
-    const next = value == null ? "" : String(value);
-    if (node.value !== next) {
-      node.value = next;
-    }
-  } else if (name === "checked" && node instanceof HTMLInputElement) {
-    node.checked = Boolean(value);
-  } else if (name === "selected" && node instanceof HTMLOptionElement) {
-    node.selected = Boolean(value);
   } else {
     const attr = name === "className" ? "class" : name;
     writeAttribute(node, attr, booleanAttrs.has(attr.toLowerCase()), value);
@@ -404,6 +307,74 @@ function writeAttribute(node: Element, attr: string, isBoolean: boolean, value: 
   } else if (node.getAttribute(attr) !== normalized) {
     node.setAttribute(attr, normalized);
   }
+}
+
+function applyClassBinding({ node, value }: { node: Element; value: unknown }): Cleanup | void {
+  if (typeof value === "string" || Array.isArray(value)) {
+    const before = node.getAttribute("class");
+    const after = typeof value === "string" ? value : value.join(" ");
+    writeAttribute(node, "class", false, after);
+    return () => {
+      if (node.getAttribute("class") === after) {
+        writeAttribute(node, "class", false, before);
+      }
+    };
+  }
+  if (value === null || typeof value !== "object") {
+    return;
+  }
+  const changed = new Map<string, boolean>();
+  for (const [names, condition] of Object.entries(value)) {
+    const enabled = Boolean(typeof condition === "function" ? condition() : condition);
+    for (const name of names.split(/[\t\n\f\r ]+/)) {
+      if (name && node.classList.contains(name) !== enabled) {
+        if (!changed.has(name)) {
+          changed.set(name, !enabled);
+        }
+        node.classList.toggle(name, enabled);
+      }
+    }
+  }
+  return () => {
+    for (const [name, before] of changed) {
+      node.classList.toggle(name, before);
+    }
+  };
+}
+
+const htmlSanitizer = {
+  elements: ["b", "blockquote", "br", "cite", "code", "dd", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4",
+    "h5", "h6", "hr", "i", "kbd", "li", "mark", "ol", "p", "pre", "s", "samp", "small", "span", "strong", "sub", "sup", "u", "ul"],
+  attributes: ["dir", "lang", "title"],
+};
+
+function sanitizedChildren({ node, value }: { node: Element; value: unknown }): View[] {
+  if (typeof value !== "string" || !value || /^(script|style)$/.test(node.localName)) {
+    return [];
+  }
+  // Parse outside the live document and render only the sanitized HTML vocabulary as children.
+  const container = node.ownerDocument.implementation.createHTMLDocument("").createElement("div") as HTMLDivElement & {
+    setHTML?: (input: string, options: { sanitizer: typeof htmlSanitizer }) => void;
+  };
+  if (typeof container.setHTML !== "function") {
+    return [];
+  }
+  container.setHTML(value, { sanitizer: htmlSanitizer });
+  const toView = (child: ChildNode): View => {
+    if (child.nodeType === 3) {
+      return child.nodeValue;
+    }
+    if (child.nodeType !== 1) {
+      return null;
+    }
+    const element = child as Element;
+    const props: Props = { children: Array.from(element.childNodes, toView) };
+    for (const attr of element.attributes) {
+      props[attr.name] = attr.value;
+    }
+    return jsx(element.localName, props);
+  };
+  return Array.from(container.childNodes, toView);
 }
 
 function viewEntries(value: View, result: (JSX.Element | string)[]) {
@@ -423,14 +394,42 @@ function viewEntries(value: View, result: (JSX.Element | string)[]) {
   }
 }
 
-function releaseInstance(instance: Instance, events: Events) {
-  if (instance.region) {
-    events.dependencies.remove(instance.region);
-    instance.region.bulk?.observer.disconnect();
+function cleanupLifecycle(lifecycle: Lifecycle) {
+  const { cleanup, dispose, vnode } = lifecycle;
+  delete lifecycle.cleanup;
+  delete lifecycle.dispose;
+  cleanup?.(vnode);
+  dispose?.();
+}
+
+function bindRef({ instance, value, vnode }: { instance: Instance; value: Ref; vnode: VNode }) {
+  const { dom } = vnode;
+  if (typeof value === "function") {
+    const dispose = value(dom, vnode);
+    instance.ref = { value, release: () => {
+      try {
+        value(null, vnode);
+      } finally {
+        if (typeof dispose === "function") {
+          dispose();
+        }
+      }
+    } };
+  } else {
+    value.current = dom;
+    instance.ref = { value, release: () => {
+      if (value.current === dom) {
+        value.current = null;
+      }
+    } };
   }
+}
+
+function releaseInstance(instance: Instance, events: Events, removals: (() => void)[] | null = null) {
+  instance.region?.bulk?.observer.disconnect();
   if (instance.children) {
     for (const child of instance.children.order) {
-      releaseInstance(child, events);
+      removals = releaseInstance(child, events, removals);
     }
   }
   if (instance.block) {
@@ -443,23 +442,43 @@ function releaseInstance(instance: Instance, events: Events) {
       const scope = childSlots.get(node);
       if (scope) {
         for (const child of scope.order) {
-          releaseInstance(child, events);
+          removals = releaseInstance(child, events, removals);
         }
         childSlots.delete(node);
       }
     }
-  } else if (typeof instance.type === "string") {
+  } else if (typeof instance.type === "string" && !instance.omitted) {
     events.clear(instance.first as Element);
   }
+  if (instance.ref) {
+    const { release } = instance.ref;
+    delete instance.ref;
+    release();
+  }
+  const lifecycle = instance.lifecycle;
+  if (lifecycle) {
+    delete instance.lifecycle;
+    cleanupLifecycle(lifecycle);
+    const { remove, vnode } = lifecycle;
+    if (remove) {
+      (removals ??= []).push(() => remove(vnode));
+    }
+  }
+  return removals;
 }
 
 function removeInstance(instance: Instance, events: Events) {
-  releaseInstance(instance, events);
+  const removals = releaseInstance(instance, events);
   // Retire the owned range without emptying the DOM of detached elements held by consumers.
   for (let node: ChildNode | null = instance.first; node; ) {
     const next: ChildNode | null = node === instance.last ? null : node.nextSibling;
     node.remove();
     node = next;
+  }
+  if (removals) {
+    for (const remove of removals) {
+      remove();
+    }
   }
 }
 
@@ -520,12 +539,10 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
   if (keyed && entries && count === old.length && entries.every((entry, i) =>
     typeof entry !== "string" && "shape" in entry && entry.key != null && entry.key === old[i].key &&
       (entry as BlockView).shape === old[i].block?.shape && entry.type === old[i].type)) {
-    events.dependencies.flush(events);
     for (let i = 0; i < entries.length; i++) {
       const record = old[i].block!;
       record.shape.apply(record, (entries[i] as BlockView).values, 0, events);
     }
-    events.dependencies.flush(events);
     return;
   }
   const keys = new Map<Key, Instance | null>();
@@ -575,7 +592,6 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
     }
     let patched: Instance;
     if (fixed) {
-      events.dependencies.flush(events);
       patched = patchBlock(parent, end, instance, fixed.type, key!, fixed.shape, fixed.values, start, events, fixed.bulk);
     } else {
       patched = patch(parent, end, instance, entry!, events);
@@ -587,7 +603,6 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
     }
   }
 
-  events.dependencies.flush(events);
   const bulk = fixed?.bulk;
   if (bulk?.observer.takeRecords().length) bulk.owned = false;
   if (keyed && end === null && retainedCount === 0 && old.length > 0 && parent.childNodes.length === old.length &&
@@ -664,7 +679,7 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
     group.observer.observe(parent, { childList: true });
     region.bulk = bulk = group;
   }
-  const width = shape.writers.length;
+  const { width } = shape;
   const stride = width + 1;
   const canOmit = bulk?.owned && bulk.flat;
   let aligned = true;
@@ -720,10 +735,8 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
       const removed = order[omitted];
       // The retained keys are an exact subsequence of the validated index. Apply every binding.
       for (let i = 0, start = 0; i < count; i++, start += stride) {
-        events.dependencies.flush(events);
         shape.apply(order[i < omitted ? i : i + 1].block!, snapshot, start, events);
       }
-      events.dependencies.flush(events);
       if (bulk.observer.takeRecords().length) bulk.owned = false;
       removeInstance(removed, events);
       for (let i = omitted; i < count; i++) {
@@ -741,58 +754,6 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
 
   // Structural reconciliation reads the same buffer. Only mounted records own per-row values.
   reconcileEntries(parent, null, scope, { type, shape, values: snapshot, count, width, bulk }, events, true);
-}
-
-function reconcileCertified({ parent, region, collection, fixed, journal, events }: {
-  parent: Element; region: Region; collection: unknown[]; fixed: FixedRows; journal: ReturnType<typeof certifiedWrites>; events: Events;
-}) {
-  const { shape, collect } = fixed;
-  const prior = region.certified;
-  const owner = prior?.journal === journal && prior.shape === shape && prior.collection === collection ? prior.owner : Symbol();
-  const pending = journal.pending(owner);
-  const { order } = region.scope;
-  const { snapshot } = region;
-  if (pending && snapshot && order.length === collection.length) {
-    if (!pending.size) return;
-    const width = shape.writers.length;
-    const stride = width + 1;
-    // Keep the DOM mutation order of the full pass, even when deliveries arrive out of order.
-    for (const index of [...pending].sort((a, b) => a - b)) {
-      const start = index * stride;
-      snapshot[start + width] = collect(collection[index], snapshot, start);
-      shape.apply(order[index].block!, snapshot, start, events);
-    }
-    journal.applied(owner);
-    return;
-  }
-  region.certified = undefined;
-  reconcileFixed({ parent, region, collection, fixed, events });
-  // The general path can adopt a keyed node with a different representation.
-  const mounted = region.scope.order;
-  if (mounted.length === collection.length && mounted.every(row => row.block?.shape === shape)) {
-    region.certified = { journal, owner, shape, collection };
-    journal.applied(owner);
-  }
-}
-
-function certify(info: Selection): boolean {
-  const collection = info.collection;
-  if (!Array.isArray(collection) || !frozenLiterals.has(collection)) {
-    return false;
-  }
-  for (let i = 0; i < collection.length; i++) {
-    const row = Object.getOwnPropertyDescriptor(collection, i)?.value;
-    if (typeof row !== "object" || row === null || !frozenLiterals.has(row)) {
-      return false;
-    }
-    for (const field of info.fields) {
-      const prop = Object.getOwnPropertyDescriptor(row, field);
-      if (!prop || !("value" in prop) || (prop.value != null && (typeof prop.value === "object" || typeof prop.value === "function"))) {
-        return false;
-      }
-    }
-  }
-  return true;
 }
 
 function adopt(node: ChildNode, view: JSX.Element | string): Instance {
@@ -820,36 +781,26 @@ function adopt(node: ChildNode, view: JSX.Element | string): Instance {
 
 function patchBlock(parent: Parent, end: ChildNode | null, instance: Instance | null, type: string, key: Key, shape: Shape,
   values: unknown[], offset: number, events: Events, bulk?: BulkRows): Instance {
+  const placeholder = instance?.omitted ? instance.first : null;
+  if (placeholder) {
+    instance = null;
+  }
   const fresh = instance === null;
   if (!instance?.block || instance.block.shape !== shape) {
     if (instance) {
-      const generic = shape.describe(values.slice(offset, offset + shape.writers.length));
+      const generic = shape.describe(values.slice(offset, offset + shape.width));
       generic.key = key;
       return patch(parent, end, instance, generic, events);
     }
     const { root, nodes } = shape.create(parent.ownerDocument);
-    instance = { type, key, first: root, last: root, block: { shape, nodes, values: new Array(shape.writers.length), bulk } };
+    instance = { type, key, first: root, last: root, block: { shape, nodes, values: new Array(shape.width), bulk } };
   }
   shape.apply(instance.block!, values, offset, events, fresh && shape.inert);
+  placeholder?.replaceWith(instance.first);
   return instance;
 }
 
 function patch(parent: Parent, end: ChildNode | null, instance: Instance | null, view: JSX.Element | string, events: Events): Instance {
-  if (typeof view !== "string" && instance?.region?.selection) {
-    const prior = instance.region.selection;
-    const info = (view as RegionView).selection;
-    // The region kept the same compiled shape and certified snapshot. Never probe a proxy,
-    // call an accessor early, or skip an opaque repeater, even on a delegated event.
-    if (info && prior.collection === info.collection && prior.source === info.source && prior.shape === info.shape) {
-      const property = Object.getOwnPropertyDescriptor(info.source, info.property);
-      if (property && "value" in property) {
-        events.dependencies.invalidate(instance.region, property.value, events);
-        return instance;
-      }
-    }
-  }
-  // Preserve writes before evaluating an opaque child/component or applying ordinary DOM props.
-  events.dependencies.flush(events);
   const doc = parent.ownerDocument;
   if (typeof view === "string") {
     if (!instance) {
@@ -884,74 +835,247 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
     return patchBlock(parent, end, instance, type, key!, shape, values, 0, events);
   }
 
-  if (!instance) {
+  const omitted = instance?.omitted ? instance : null;
+  const mountedInstance = instance && !omitted;
+  if (!instance || omitted) {
     const node = doc.createElement(type);
     instance = { type, key, first: node, last: node, children: newScope() };
   }
   if (instance.block) {
+    // A directive may replace the k-for renderer. Keep the existing DOM when the row's key and type still match so focus and local DOM state survive.
     const generic = instance.block.shape.describe(instance.block.values);
     generic.key = instance.key;
     instance = adopt(instance.first, generic);
   }
   const node = instance.first as Element;
-  const previous = instance.props ?? {};
-  if (Object.hasOwn(previous, "k-keep") && Object.hasOwn(props, "k-keep") &&
-      Object.is(previous["k-keep"], props["k-keep"])) return instance;
-  for (const name of Object.keys(previous)) {
-    if (!Object.hasOwn(props, name) && !internalProps.has(name)) {
-      writeProp(node, name, null, previous[name], events);
+  const previous = instance.props;
+  if (previous && Object.hasOwn(previous, "k-keep") && Object.hasOwn(props, "k-keep") &&
+      Object.is(previous["k-keep"], props["k-keep"])) {
+    return instance;
+  }
+  if (instance.lifecycle) {
+    // Consume cleanup now, but keep the applied remove hook in case k-if retires this node.
+    cleanupLifecycle(instance.lifecycle);
+  }
+  if (instance.showReset && !Object.hasOwn(props, "k-show")) {
+    instance.showReset();
+    delete instance.showReset;
+  }
+  if (instance.classReset && !Object.hasOwn(props, "k-class")) {
+    instance.classReset();
+    delete instance.classReset;
+  }
+  if (previous) {
+    for (const name of Object.keys(previous)) {
+      if (!Object.hasOwn(props, name) && !internalProps.has(name) && !name.startsWith("k-")) {
+        writeProp(node, name, null, previous[name], events);
+        if (instance.showReset && name.toLowerCase() === "style") {
+          delete instance.showReset;
+        }
+        if (instance.classReset && (name === "className" || name.toLowerCase() === "class")) {
+          delete instance.classReset;
+        }
+      }
     }
   }
-  for (const name of Object.keys(props)) {
-    if (!internalProps.has(name)) {
-      writeProp(node, name, props[name], previous[name], events);
+  let directiveAttrs = instance.directiveAttrs;
+  if (directiveAttrs) {
+    for (const name of directiveAttrs) {
+      if (!Object.hasOwn(props, name)) {
+        node.removeAttribute(name);
+        directiveAttrs.delete(name);
+      }
     }
   }
-  if (Object.hasOwn(props, "k-for")) {
-    const collection = props["k-for"];
-    const render = props.children;
-    const { fixed, selection: info } = view as RegionView;
+
+  let applied = props;
+  let vnode: VNode | null = null;
+  let commit: (() => void | Cleanup) | null = null;
+  let lifecycle: Lifecycle | null = null;
+  let ref = Object.hasOwn(props, "k-ref") ? instance.ref?.value : void 0;
+  let ownChildren = false;
+  const names = Object.keys(props);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    if (internalProps.has(name)) {
+      continue;
+    }
+    const prefixed = name.startsWith("k-");
+    const custom = prefixed ? directives.get(name) : null;
+    const hook = lifecycleProps.has(name);
+    const builtIn = prefixed && builtInProps.has(name);
+    const value = (vnode?.props ?? props)[name];
+    if (vnode) {
+      applied[name] = value;
+    }
+    if (!custom && !hook && !builtIn) {
+      writeProp(node, name, value, previous?.[name], events);
+      if (instance.showReset && name.toLowerCase() === "style") {
+        delete instance.showReset;
+      } else if (instance.classReset && (name === "className" || name.toLowerCase() === "class")) {
+        delete instance.classReset;
+      }
+      if (prefixed) {
+        if (value == null) {
+          directiveAttrs?.delete(name);
+        } else {
+          (directiveAttrs ??= instance.directiveAttrs = new Set()).add(name);
+        }
+      }
+      continue;
+    }
+    if (hook && typeof value !== "function") {
+      continue;
+    }
+    if (!vnode) {
+      const children = props.children as View | RepeatChild;
+      vnode = { type, key, dom: node, props: { ...props }, children: Array.isArray(children) ? [...children] : children == null ? [] : [children] };
+      applied = { ...props };
+    }
+    if (builtIn) {
+      switch (name) {
+        case "k-if": {
+          if (!value) {
+            // Keep the keyed or positional slot, never the old element or its resources.
+            const marker = omitted?.first ?? doc.createComment("");
+            if (mountedInstance) {
+              node.before(marker);
+              removeInstance(instance, events);
+            } else {
+              events.clear(node);
+            }
+            return omitted ?? { type, key, first: marker, last: marker, omitted: true };
+          }
+          break;
+        }
+        case "k-show": {
+          const { style } = node as HTMLElement;
+          if (value) {
+            instance.showReset?.();
+            delete instance.showReset;
+          } else if (!instance.showReset || style.getPropertyValue("display") !== "none" || style.getPropertyPriority("display") !== "important") {
+            const display = style.getPropertyValue("display");
+            const priority = style.getPropertyPriority("display");
+            style.setProperty("display", "none", "important");
+            instance.showReset = () => {
+              if (style.getPropertyValue("display") === "none" && style.getPropertyPriority("display") === "important") {
+                style.setProperty("display", display, priority);
+              }
+            };
+          }
+          break;
+        }
+        case "k-text":
+          ownChildren = true;
+          vnode.children = value == null || value === "" || /^(script|style)$/.test(node.localName) ? [] : [String(value)];
+          break;
+        case "k-class": {
+          instance.classReset?.();
+          const reset = applyClassBinding({ node, value });
+          if (reset) {
+            instance.classReset = reset;
+          } else {
+            delete instance.classReset;
+          }
+          break;
+        }
+        case "k-html":
+          ownChildren = true;
+          vnode.children = sanitizedChildren({ node, value });
+          break;
+        case "k-ref":
+          ref = typeof value === "function" || (typeof value === "object" && value !== null && "current" in value)
+            ? value as Ref : void 0;
+          break;
+      }
+    } else if (custom) {
+      // A registration can begin consuming a prop that used to be an ordinary attribute.
+      if (directiveAttrs?.delete(name)) {
+        node.removeAttribute(name);
+      }
+      if (custom(value, vnode, previous) === false) {
+        // Future updates must compare against effects that actually reached the DOM.
+        for (let j = i + 1; j < names.length; j++) {
+          const skipped = names[j];
+          if (internalProps.has(skipped)) {
+            continue;
+          }
+          if (!lifecycleProps.has(skipped) && previous && Object.hasOwn(previous, skipped)) {
+            applied[skipped] = previous[skipped];
+          } else {
+            delete applied[skipped];
+          }
+        }
+        break;
+      }
+    } else if (name === "k-cleanup" || name === "k-remove") {
+      (lifecycle ??= { vnode })[name === "k-cleanup" ? "cleanup" : "remove"] = value as (vnode: VNode) => void;
+    } else if (name === (previous ? "k-update" : "k-create")) {
+      const callback = value as (vnode: VNode, oldProps?: Props) => void | Cleanup;
+      const current = vnode;
+      commit = previous ? () => callback(current, previous) : () => callback(current);
+    }
+  }
+  if (lifecycle) {
+    instance.lifecycle = lifecycle;
+  } else if (instance.lifecycle) {
+    delete instance.lifecycle;
+  }
+  if (instance.ref && ref !== instance.ref.value) {
+    const { release } = instance.ref;
+    delete instance.ref;
+    release();
+  }
+  if (!ownChildren && Object.hasOwn(props, "k-for")) {
+    const collection = (vnode?.props ?? props)["k-for"];
+    const render = vnode ? vnode.children[0] : props.children;
+    const compiled = compiledRepeat({ view, collection, render });
+    const fixed = compiled?.fixed;
     if (!Array.isArray(collection) || (!fixed && typeof render !== "function")) {
       throw new TypeError("k-for needs an array and a function child");
     }
-    const region = (instance.region ??= { scope: instance.children!, selection: null });
-    // The compiler only supplies a lexical const initialized with a fresh object literal.
-    const property = info && Object.getOwnPropertyDescriptor(info.source, info.property);
-    events.dependencies.remove(region);
-    if (fixed?.journal?.enabled) {
-      reconcileCertified({ parent: node, region, collection, fixed, journal: fixed.journal, events });
-    } else if (fixed) {
-      if (region.certified) region.certified = undefined;
+    if (vnode) {
+      applied["k-for"] = collection;
+    }
+    const region = (instance.region ??= { scope: instance.children! });
+    if (fixed) {
       reconcileFixed({ parent: node, region, collection, fixed, events });
     } else {
       region.bulk?.observer.disconnect();
       region.bulk = undefined;
       region.snapshot = undefined;
-      region.certified = undefined;
       const rows: View[] = [];
       for (let index = 0; index < collection.length; index++) {
-        rows.push((render as (row: unknown, index: number) => View)(collection[index], index));
+        rows.push((render as RepeatChild)(collection[index], index));
       }
       reconcile(node, null, region.scope, rows, events, true);
     }
-    if (info && property && "value" in property && certify(info) && region.scope.order.every((row) => row.block?.shape === info.shape)) {
-      info.selected = property.value;
-      region.selection = info;
-      events.dependencies.add(region, info);
-    }
   } else {
     if (instance.region) {
-      events.dependencies.remove(instance.region);
       instance.region.bulk?.observer.disconnect();
       delete instance.region;
     }
-    reconcile(node, null, instance.children!, props.children as View, events);
+    reconcile(node, null, instance.children!, (vnode ? vnode.children : props.children) as View, events);
   }
-  instance.props = props;
+  instance.props = applied;
+  omitted?.first.replaceWith(node);
+  if (ref && !instance.ref && vnode) {
+    const binding = { instance, value: ref, vnode };
+    (events.afterPatch ??= []).push(() => bindRef(binding));
+  }
+  if (commit && vnode) {
+    const callback = commit;
+    const current = vnode;
+    const owner = instance;
+    (events.afterPatch ??= []).push(() => {
+      const dispose = callback();
+      if (typeof dispose === "function") {
+        (owner.lifecycle ??= { vnode: current }).dispose = dispose;
+      }
+    });
+  }
   return instance;
 }
-
-const internalProps = new Set(["children", "key", "k-for", "k-keep"]);
 
 export function mount(destination: Element | string, App: Component): { update(): void } {
   const target = typeof destination === "string" ? document.querySelector(destination) : destination;
@@ -971,8 +1095,16 @@ export function mount(destination: Element | string, App: Component): { update()
       do {
         pending = false;
         reconcile(target, null, scope, App({}), events);
+        const callbacks = events.afterPatch;
+        if (callbacks) {
+          delete events.afterPatch;
+          for (const callback of callbacks) {
+            callback();
+          }
+        }
       } while (pending);
     } finally {
+      delete events.afterPatch;
       rendering = false;
     }
   };
