@@ -460,6 +460,160 @@ test("KumoDOM: clears a keyed list without reviving retired handlers or removing
   });
 });
 
+test("KumoDOM unmount: keeps retired handles and delegated callbacks inert after remount", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountPanels } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const foreign = document.createElement("button");
+      host.append(foreign);
+      let foreignClicks = 0;
+      host.addEventListener("click", (event) => {
+        if (event.target === foreign) {
+          foreignClicks++;
+        }
+      });
+      const { app, state } = mountPanels({ target: host });
+      const oldRoot = host.querySelector("main");
+      const oldRow = oldRoot.querySelector('[data-panel="2"]');
+      const siblingHost = document.createElement("div");
+      host.after(siblingHost);
+      const sibling = mountPanels({ target: siblingHost });
+      const tail = document.createTextNode("Foreign text");
+      host.append(tail);
+
+      oldRow.click();
+      const oldHandlerWasActive = state.active === 2;
+      app.unmount();
+      const ownedNodesRemoved = !oldRoot.isConnected && !oldRow.isConnected;
+      state.active = 0;
+      state.notice = "Retired edit";
+      app.update();
+      const foreignNodesRetained = host.childNodes.length === 2 && host.firstChild === foreign && host.lastChild === tail;
+
+      const fresh = mountPanels({ target: "#host" });
+      const freshRoot = host.querySelector("main");
+      const freshRow = freshRoot.querySelector('[data-panel="2"]');
+      app.unmount();
+      app.update();
+
+      // Bring the original row back into the native propagation path, without mounting it in KumoDOM.
+      host.append(oldRow);
+      oldRow.click();
+      oldRow.remove();
+      freshRow.click();
+      foreign.click();
+      siblingHost.querySelector("#other-action").click();
+      return {
+        oldHandlerWasActive, ownedNodesRemoved, foreignNodesRetained, foreignClicks,
+        oldHandlerRetired: state.active === 0,
+        freshRootRetained: freshRoot !== oldRoot && freshRoot.parentNode === host && host.querySelectorAll("main").length === 1,
+        freshRowWorks: freshRow !== oldRow && fresh.state.active === 2 && freshRow.getAttribute("aria-pressed") === "true",
+        siblingStillUpdates: sibling.state.total === 100 && siblingHost.querySelector("#total").textContent === "100",
+      };
+    },
+    expected: {
+      oldHandlerWasActive: true, ownedNodesRemoved: true, foreignNodesRetained: true, foreignClicks: 1,
+      oldHandlerRetired: true, freshRootRetained: true, freshRowWorks: true, siblingStillUpdates: true,
+    },
+  });
+});
+
+test("KumoDOM unmount: runs cleanup once without reviving the root from a cleanup callback", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountUnmountResources } = await import(moduleURL);
+      let cleanupAttempts = 0;
+      const { app, ref, lifecycle, refEvents, observer, counts } = mountUnmountResources({
+        target: "#host",
+        onCleanup: () => {
+          if (++cleanupAttempts === 1) {
+            app.update();
+            app.unmount();
+          }
+        },
+      });
+      const host = document.querySelector("#host");
+      const root = host.querySelector("#unmount-resources");
+      const sibling = host.querySelector("#unmount-resources-sibling");
+      const foreign = document.createTextNode("Foreign text");
+      sibling.before(foreign);
+      root.setAttribute("data-probe", "before");
+      const observerWasActive = observer.takeRecords().length > 0;
+      const objectRefWasAttached = ref.current === root;
+      const refBefore = refEvents.splice(0);
+      const rendersBefore = counts().renders;
+
+      app.unmount();
+      const detachedOnReturn = !root.isConnected && !sibling.isConnected && host.querySelector("#unmount-resources") === null;
+      const foreignRetained = host.childNodes.length === 1 && host.firstChild === foreign;
+      const phasesOnReturn = lifecycle.splice(0);
+      const refOnReturn = refEvents.splice(0).sort();
+      const releasesOnReturn = counts().releases;
+      const objectRefCleared = ref.current === null;
+      root.setAttribute("data-probe", "after");
+      const observerStopped = observer.takeRecords().length === 0;
+      app.unmount();
+      app.update();
+
+      return {
+        observerWasActive, observerStopped, objectRefWasAttached, objectRefCleared,
+        refBefore, refOnReturn, phasesOnReturn, releasesOnReturn, detachedOnReturn, foreignRetained, cleanupAttempts,
+        repeatedCallsWereInert: counts().renders === rendersBefore && counts().releases === releasesOnReturn &&
+          lifecycle.length === 0 && refEvents.length === 0 && host.querySelector("#unmount-resources") === null,
+      };
+    },
+    expected: {
+      observerWasActive: true, observerStopped: true, objectRefWasAttached: true, objectRefCleared: true,
+      refBefore: ["attach"], refOnReturn: ["detach", "release"], releasesOnReturn: 1, detachedOnReturn: true,
+      phasesOnReturn: [["child cleanup", true], ["parent cleanup", true], ["child remove", false], ["parent remove", false]],
+      foreignRetained: true, cleanupAttempts: 1, repeatedCallsWereInert: true,
+    },
+  });
+});
+
+for (const phase of ["patch", "commit", "event"]) {
+  test(`KumoDOM unmount: completes a request from ${phase} in the same turn without restarting the update`, async () => {
+    await checkBoth({
+      scenario: async (moduleURL) => {
+        const { mountUnmountRequest } = await import(moduleURL);
+        const host = document.querySelector("#host");
+        const phase = host.dataset.phase;
+        let requests = 0;
+        const { app, state } = mountUnmountRequest({
+          target: "#host",
+          phase,
+          request: () => {
+            if (++requests === 1) {
+              if (phase !== "event") {
+                // Queue another pass while the current update is active.
+                app.update();
+              }
+              app.unmount();
+            }
+          },
+        });
+        const root = host.querySelector("#unmount-request");
+        const rendersBefore = state.renders;
+        state.armed = true;
+        if (phase === "event") {
+          root.querySelector("button").click();
+        } else {
+          app.update();
+        }
+        return {
+          requests, extraRenders: state.renders - rendersBefore, commitResourceOpen: state.commitResourceOpen,
+          detachedOnReturn: !root.isConnected && !host.hasChildNodes(),
+        };
+      },
+      variants: bundles.map(([variant, bundle]) => [variant, bundle, html.replace('id="host"', `id="host" data-phase="${phase}"`)]),
+      expected: {
+        requests: 1, extraRenders: phase === "event" ? 0 : 1, commitResourceOpen: false, detachedOnReturn: true,
+      },
+    });
+  });
+}
+
 test("KumoDOM: propagates a delegated edit to both the field and its summary", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
@@ -1327,6 +1481,356 @@ test("KumoDOM built-ins: k-ref releases a callback on replacement and removal", 
     },
     expected: { mounted: ["first:attach"], patchedWithSameRef: true, sameRef: [], replaced: ["first:null", "first:release", "second:attach"],
       retained: true, removed: ["second:null", "second:release"], detached: true, repeated: [] },
+  });
+});
+
+test("KumoDOM k-style: writes or removes the named declarations without restoring a base", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountStylePanel } = await import(moduleURL);
+      const { app, state, styles } = mountStylePanel("#host");
+      const output = document.querySelector("#host output");
+      output.style.setProperty("color", "red", "important");
+      output.style.setProperty("padding-left", "3px");
+      const read = () => [output.style.color, output.style.getPropertyPriority("color"), output.style.zIndex,
+        output.style.getPropertyValue("--accent").trim(), output.style.paddingLeft];
+      state.enabled = true;
+      app.update();
+      const applied = read();
+
+      styles.color = null;
+      styles["--accent"] = undefined;
+      delete styles["z-index"];
+      app.update();
+      const mutated = read();
+
+      styles.color = "purple";
+      app.update();
+      state.enabled = false;
+      app.update();
+      return { applied, mutated, omitted: read(), retained: output === document.querySelector("#host output") };
+    },
+    expected: {
+      applied: ["blue", "", "2", "sky", "3px"],
+      mutated: ["", "", "2", "", "3px"],
+      omitted: ["purple", "", "2", "", "3px"],
+      retained: true,
+    },
+  });
+});
+
+test("KumoDOM SVG: updates attributes without changing SVG and HTML insertion namespaces", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountSvgDiagram, mountSvgContents } = await import(moduleURL);
+      const { app, state } = mountSvgDiagram("#host");
+      const svg = document.querySelector("#svg-diagram");
+      const group = svg.querySelector("#svg-points");
+      const caption = svg.querySelector("#svg-caption");
+      const icon = caption.querySelector("#svg-icon");
+      const circle = group.firstElementChild;
+      const initial = [svg.viewBox?.baseVal.width ?? null, circle.cx?.baseVal.value ?? null];
+      const svgNS = "http://www.w3.org/2000/svg";
+      const htmlNS = "http://www.w3.org/1999/xhtml";
+
+      state.viewBox = "0 0 80 20";
+      state.x = 9;
+      app.update();
+      const retained = group.firstElementChild === circle;
+      const updated = [svg.viewBox?.baseVal.width ?? null, circle.cx?.baseVal.value ?? null];
+      const correctNamespaces = [svg, group, circle, caption.parentElement, icon, icon.firstElementChild]
+        .every((node) => node.namespaceURI === svgNS) && caption.namespaceURI === htmlNS && caption.parentElement.localName === "foreignObject";
+
+      const svgTarget = document.createElementNS(svgNS, "svg");
+      svg.after(svgTarget);
+      mountSvgContents(svgTarget);
+      const directGroup = svgTarget.firstElementChild;
+      return { correctNamespaces, retained, initial, updated,
+        directMount: directGroup.namespaceURI === svgNS && directGroup.firstElementChild.namespaceURI === svgNS };
+    },
+    expected: {
+      correctNamespaces: true, retained: true, initial: [40, 4], updated: [80, 9], directMount: true,
+    },
+  });
+});
+
+test("KumoDOM update control: preventUpdate skips both automatic renders for only the active event", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime, mountActionPanel } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const gate = Promise.withResolvers();
+      const { app, state } = mountActionPanel({ target: host, action: async (state) => {
+        prevent();
+        state.value = "Working";
+        await gate.promise;
+        state.value = "Done";
+      } });
+      const prevent = app.preventUpdate?.bind(app) ?? capabilityRuntime.preventUpdate;
+      const [run, next] = host.querySelectorAll("button");
+      const output = host.querySelector("output");
+      const originalRenders = state.renders;
+      run.click();
+      const afterClick = output.textContent;
+      gate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const suppressed = output.textContent === "Idle" && state.value === "Done" && state.renders === originalRenders;
+      app.update();
+      const manual = output.textContent;
+      prevent(); // Outside dispatch, this must not suppress the next click.
+      next.click();
+      return { afterClick, suppressed, manual, nextEvent: output.textContent };
+    },
+    expected: { afterClick: "Idle", suppressed: true, manual: "Done", nextEvent: "Next click" },
+  });
+});
+
+test("KumoDOM update control: debouncedUpdate coalesces each root's events and discards retired work", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime, mountActionPanel, waitForOutput } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const siblingHost = document.createElement("div");
+      const retiredHost = document.createElement("div");
+      host.after(siblingHost, retiredHost);
+      const mountSearch = (target) => {
+        let edits = 0;
+        const { app, state } = mountActionPanel({ target, action: (state) => {
+          state.value = `Edit ${++edits}`;
+          const debounce = app.debouncedUpdate?.bind(app) ?? capabilityRuntime.debouncedUpdate;
+          debounce(20);
+        } });
+        return { app, state, baseline: state.renders };
+      };
+      const first = mountSearch(host);
+      const sibling = mountSearch(siblingHost);
+      const retired = mountSearch(retiredHost);
+      const run = host.querySelector("button");
+      const output = host.querySelector("output");
+      const siblingOutput = siblingHost.querySelector("output");
+      run.click();
+      retiredHost.querySelector("button").click();
+      retired.app.unmount();
+      const replacement = mountSearch(retiredHost);
+      const replacementOutput = retiredHost.querySelector("output");
+      run.click();
+      siblingHost.querySelector("button").click();
+      const immediate = [output.textContent, siblingOutput.textContent];
+
+      await Promise.all([waitForOutput(output, "Edit 2"), waitForOutput(siblingOutput, "Edit 1")]);
+      const passes = [first.state.renders - first.baseline, sibling.state.renders - sibling.baseline];
+      first.state.value = "Outside event";
+      first.app.debouncedUpdate(0);
+      await waitForOutput(output, "Outside event");
+      return { immediate, passes, siblingUnaffected: siblingOutput.textContent === "Edit 1" && sibling.state.renders === sibling.baseline + 1,
+        retiredInert: retired.state.renders === retired.baseline,
+        replacementUntouched: replacement.state.renders === replacement.baseline && replacementOutput.textContent === "Idle" };
+    },
+    expected: { immediate: ["Idle", "Idle"], passes: [1, 1], siblingUnaffected: true, retiredInert: true, replacementUntouched: true },
+  });
+});
+
+test("KumoDOM async callbacks: ignore settlement from an unmounted app after remount", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountActionPanel } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const gate = Promise.withResolvers();
+      const retired = mountActionPanel({ target: host, action: async (state) => {
+        state.value = "Working";
+        state.value = await gate.promise;
+      } });
+      host.querySelector("button").click();
+      const pending = host.querySelector("output").textContent;
+      retired.app.unmount();
+      const replacement = mountActionPanel({ target: host, action: () => {} });
+      const before = [retired.state.renders, replacement.state.renders];
+      gate.resolve("Late result");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      return { pending, callbackSettled: retired.state.value === "Late result", replacement: host.querySelector("output").textContent,
+        noLateRender: retired.state.renders === before[0] && replacement.state.renders === before[1] };
+    },
+    expected: { pending: "Working", callbackSettled: true, replacement: "Idle", noLateRender: true },
+  });
+});
+
+test("KumoDOM async callbacks: publish sync and settled changes from a delegated keyed handler", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountSharedRows, waitForOutput } = await import(moduleURL);
+      const { state } = mountSharedRows("#host");
+      const button = document.querySelector("#shared-rows button");
+      const gate = Promise.withResolvers();
+      state.record = function (label) {
+        this.panels[0].label = "Working";
+        return { then: (resolve, reject) => gate.promise.then(() => {
+          this.panels[0].label = `${label} saved`;
+        }).then(resolve, reject) };
+      };
+      button.click();
+      const pending = button.textContent;
+      gate.resolve();
+      await waitForOutput(button, "First saved");
+      return { pending, settled: button.textContent, retained: button === document.querySelector("#shared-rows button") };
+    },
+    expected: { pending: "Working", settled: "First saved", retained: true },
+  });
+});
+
+test("KumoDOM async callbacks: publish the failure state when a delegated promise rejects", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountActionPanel, waitForOutput } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const gate = Promise.withResolvers();
+      const failure = new Error("Fixture rejection");
+      // This case covers rendering on rejection, without committing to an error reporter.
+      addEventListener("unhandledrejection", (event) => {
+        if (event.reason === failure) {
+          event.preventDefault();
+        }
+      });
+      mountActionPanel({ target: host, action: async (state) => {
+        state.value = "Working";
+        try {
+          await gate.promise;
+        } catch (error) {
+          state.value = "Failed";
+          throw error;
+        }
+      } });
+      const output = host.querySelector("output");
+      host.querySelector("button").click();
+      const pending = output.textContent;
+      gate.reject(failure);
+      await waitForOutput(output, "Failed");
+      return { pending, settled: output.textContent };
+    },
+    expected: { pending: "Working", settled: "Failed" },
+  });
+});
+
+test("KumoDOM function hooks: reject registration outside a component render", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime } = await import(moduleURL);
+      return ["onCreate", "onUpdate", "onCleanup", "onRemove"].map((name) => {
+        const hook = capabilityRuntime[name];
+        if (typeof hook !== "function") {
+          throw new Error(`Missing ${name} in the consumer module`);
+        }
+        let ran = false;
+        try {
+          hook(() => { ran = true; });
+        } catch {
+          return !ran;
+        }
+        return false;
+      });
+    },
+    expected: [true, true, true, true],
+  });
+});
+
+test("KumoDOM function hooks: retain keyed lifetimes through a move and clean each retired instance", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime, mountHookedRows } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const { app, state, events } = mountHookedRows({ target: host, hooks: capabilityRuntime });
+      const row = (id) => host.querySelector(`[data-hook-row="${id}"]`);
+      const first = row(7);
+      const second = row(11);
+      const mounted = events.splice(0).sort(([a], [b]) => a - b);
+
+      state.rows[0] = { id: 7, label: "Updated" };
+      app.update();
+      const updated = events.splice(0).filter(([id]) => id === 7);
+      const update = updated.pop();
+
+      state.rows.reverse();
+      app.update();
+      const moveKeptNodes = host.querySelector("output") === second && row(7) === first;
+      const moveDidNotEndLifetime = events.splice(0).every(([, phase]) => phase !== "create" && phase !== "remove");
+
+      state.rows.pop();
+      app.update();
+      const retired = events.splice(0).filter(([id]) => id === 7);
+      const remove = retired.pop();
+      const detached = !first.isConnected && row(11) === second;
+
+      state.rows.push({ id: 7, label: "New" });
+      app.update();
+      const newLifetime = events.splice(0).filter(([id]) => id === 7);
+      return { mounted, update, updateCleanup: updated.sort(), moveKeptNodes, moveDidNotEndLifetime,
+        remove, retirementCleanup: retired.sort(), detached, newLifetime, newNode: row(7) !== first };
+    },
+    expected: {
+      mounted: [[7, "create", "North"], [11, "create", "South"]],
+      update: [7, "update", "Updated"], updateCleanup: [[7, "cleanup", "North"], [7, "release create", "North"]],
+      moveKeptNodes: true, moveDidNotEndLifetime: true,
+      remove: [7, "remove", null], retirementCleanup: [[7, "cleanup", "Updated"], [7, "release update", "Updated"]],
+      detached: true, newLifetime: [[7, "create", "New"]], newNode: true,
+    },
+  });
+});
+
+test("KumoDOM function hooks: async onCreate publishes its result only to the current root", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime, mountAsyncCreate, mountActionPanel, waitForOutput } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const retiredHost = document.createElement("div");
+      host.after(retiredHost);
+      const activeGate = Promise.withResolvers();
+      const retiredGate = Promise.withResolvers();
+      let activeStarts = 0;
+      let retiredStarts = 0;
+      mountAsyncCreate({ target: host, hooks: capabilityRuntime, load: () => {
+        activeStarts++;
+        return activeGate.promise;
+      } });
+      const retired = mountAsyncCreate({ target: retiredHost, hooks: capabilityRuntime, load: () => {
+        retiredStarts++;
+        return retiredGate.promise;
+      } });
+      const activeOutput = host.querySelector("output");
+      const pending = activeOutput.textContent;
+      retired.unmount();
+      const replacement = mountActionPanel({ target: retiredHost, action: () => {} });
+      const replacementRenders = replacement.state.renders;
+
+      retiredGate.resolve("Late result");
+      activeGate.resolve("Ready");
+      await waitForOutput(activeOutput, "Ready");
+      return { pending, activeStarts, retiredStarts,
+        replacementUntouched: replacement.state.renders === replacementRenders && retiredHost.querySelector("output").textContent === "Idle" };
+    },
+    expected: { pending: "Loading", activeStarts: 1, retiredStarts: 1, replacementUntouched: true },
+  });
+});
+
+test("KumoDOM function hooks: async onCreate publishes the failure state after rejection", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime, mountAsyncCreate, waitForOutput } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const gate = Promise.withResolvers();
+      const failure = new Error("Fixture load rejection");
+      addEventListener("unhandledrejection", (event) => {
+        if (event.reason === failure) {
+          event.preventDefault();
+        }
+      });
+      mountAsyncCreate({ target: host, hooks: capabilityRuntime, load: () => gate.promise });
+      const output = host.querySelector("output");
+      const pending = output.textContent;
+      gate.reject(failure);
+      await waitForOutput(output, "Failed");
+      return { pending, settled: output.textContent };
+    },
+    expected: { pending: "Loading", settled: "Failed" },
   });
 });
 

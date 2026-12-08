@@ -1,17 +1,35 @@
 import { Fragment, jsx, type JSX, type Component, type Key, type Props, type View, type VNode, type Cleanup, type RepeatChild, type Ref } from "./jsx-runtime";
-export { jsx as element, type VNode, type Ref, type ClassBinding } from "./jsx-runtime";
+export { jsx as element, type VNode, type Ref, type ClassBinding, type StyleBinding } from "./jsx-runtime";
 
 export type Directive = (value: unknown, vnode: VNode, oldProps?: Props) => false | void;
 type Lifecycle = { vnode: VNode; cleanup?: (vnode: VNode) => void; remove?: (vnode: VNode) => void; dispose?: Cleanup };
 
 type Parent = Element | DocumentFragment;
+const svgNS = "http://www.w3.org/2000/svg";
+const svgFragments = new WeakSet<DocumentFragment>();
+
+function inheritsSvg(parent: Parent): boolean {
+  return "namespaceURI" in parent
+    ? parent.namespaceURI === svgNS && parent.localName !== "foreignObject"
+    : svgFragments.has(parent);
+}
 type Scope = { order: Instance[]; keys: Map<Key, Instance>; positionsDirty?: true };
-type Callback = (this: Element, event: Event) => void;
-type SharedCallback = (row: unknown) => void;
+type Callback = (this: Element, event: Event) => unknown;
+type SharedCallback = (row: unknown) => unknown;
 type BoundHandler = { invoke: SharedCallback; values: unknown[]; index: number };
 type Handler = Callback | BoundHandler;
 type ScopedHandlers = { callbacks: WeakMap<Element, Handler> | null; count: number };
 type BulkRows = { type: string; shape: Shape; observer: MutationObserver; owned: boolean; flat: boolean; handlers: Map<string, ScopedHandlers> };
+type CreateHook = () => void | Cleanup | PromiseLike<void>;
+type UpdateHook = () => void | Cleanup;
+type ComponentHooks = {
+  active: boolean;
+  commit?: CreateHook[];
+  cleanup?: Cleanup[];
+  remove?: Cleanup[];
+  disposers?: Cleanup[];
+};
+type HookOwner = { componentHooks?: ComponentHooks };
 type Writer = (node: Element, value: unknown, previous: unknown, events: Events, bulk?: BulkRows, applied?: unknown[], fresh?: boolean) => void;
 type BlockRecord = { shape: Shape; nodes: Element[]; values: unknown[]; bulk?: BulkRows };
 type Shape = {
@@ -32,7 +50,7 @@ type FixedRows = { type: string; shape: Shape; collect: (row: unknown, values: u
 type FixedEntries = { type: string; shape: Shape; values: unknown[]; count: number; width: number; bulk?: BulkRows };
 type CompiledRepeat = { fixed: FixedRows; collection: unknown; render: unknown };
 type BlockView = JSX.Element & { shape: Shape; values: unknown[] };
-type Instance = {
+type Instance = HookOwner & {
   type: JSX.Element["type"] | null;
   position?: number;
   key?: Key;
@@ -54,8 +72,41 @@ const mounted = new WeakSet<Element>();
 const newScope = (): Scope => ({ order: [], keys: new Map() });
 const internalProps = new Set(["children", "key", "k-for", "k-keep"]);
 const lifecycleProps = new Set(["k-create", "k-update", "k-cleanup", "k-remove"]);
-const builtInProps = new Set(["k-if", "k-show", "k-text", "k-class", "k-html", "k-ref"]);
+const builtInProps = new Set(["k-if", "k-show", "k-text", "k-class", "k-style", "k-html", "k-ref"]);
 const directives = new Map<string, Directive>();
+
+let renderingComponent: HookOwner | null = null;
+let creatingComponent = false;
+
+function registerHook({ slot, callback, fresh }: {
+  slot: "commit" | "cleanup" | "remove"; callback: CreateHook; fresh?: boolean;
+}) {
+  const owner = renderingComponent;
+  if (!owner || typeof callback !== "function") {
+    throw new TypeError("KumoDOM hooks need a callback registered during component render");
+  }
+  if (fresh !== void 0 && fresh !== creatingComponent) {
+    return;
+  }
+  const hooks = (owner.componentHooks ??= { active: true });
+  (hooks[slot] ??= []).push(callback);
+}
+
+export function onCreate(callback: CreateHook): void {
+  registerHook({ slot: "commit", callback, fresh: true });
+}
+
+export function onUpdate(callback: UpdateHook): void {
+  registerHook({ slot: "commit", callback, fresh: false });
+}
+
+export function onCleanup(callback: Cleanup): void {
+  registerHook({ slot: "cleanup", callback });
+}
+
+export function onRemove(callback: Cleanup): void {
+  registerHook({ slot: "remove", callback });
+}
 
 export function directive(name: string, callback: Directive): void {
   if (typeof name !== "string" || name.length === 0 || typeof callback !== "function") {
@@ -177,6 +228,19 @@ function compiledRepeat({ view, collection, render }: { view: JSX.Element; colle
   return compiled && compiled.collection === collection && compiled.render === render ? compiled : null;
 }
 
+let activeDispatch: Events | null = null;
+let skipAutomaticUpdate = false;
+
+function callbackPromise(value: object): Promise<unknown> | null {
+  try {
+    const then = (value as PromiseLike<unknown>).then;
+    // Read the then method once and let the platform handle settlement and assimilation.
+    return typeof then === "function" ? Promise.resolve({ then: then.bind(value) }) : null;
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 class Events {
   private listeners = new Map<string, {
     handlers: WeakMap<Element, Handler | ScopedHandlers>;
@@ -187,10 +251,12 @@ class Events {
   afterPatch?: (() => void)[];
   private target: Element;
   private update: () => void;
+  readonly scheduleUpdate: (timeout?: number) => void;
 
-  constructor({ target, update }: { target: Element; update: () => void }) {
+  constructor({ target, update, scheduleUpdate }: { target: Element; update: () => void; scheduleUpdate: Events["scheduleUpdate"] }) {
     this.target = target;
     this.update = update;
+    this.scheduleUpdate = scheduleUpdate;
   }
 
   // Compiled shared slots register only on their own newly created node.
@@ -248,6 +314,11 @@ class Events {
   private listen(type: string) {
     const dispatch = (event: Event) => {
       let handled = false;
+      let settlements: Promise<unknown>[] | null = null;
+      const parent = activeDispatch;
+      const parentSkipped = skipAutomaticUpdate;
+      activeDispatch = this;
+      skipAutomaticUpdate = false;
       try {
         for (const item of event.composedPath()) {
           if (item === this.target) {
@@ -261,10 +332,12 @@ class Events {
             : entry ?? bucket?.primary?.callbacks?.get(node);
           if (handler) {
             handled = true;
-            if (typeof handler === "function") {
-              handler.call(item as Element, event);
-            } else {
-              handler.invoke(handler.values[handler.index]);
+            const result = typeof handler === "function" ? handler.call(node, event) : handler.invoke(handler.values[handler.index]);
+            if (result && (typeof result === "object" || typeof result === "function")) {
+              const promise = callbackPromise(result);
+              if (promise) {
+                (settlements ??= []).push(promise);
+              }
             }
             if (event.cancelBubble) {
               break;
@@ -272,7 +345,23 @@ class Events {
           }
         }
       } finally {
-        if (handled) {
+        const skipped = skipAutomaticUpdate;
+        activeDispatch = parent;
+        skipAutomaticUpdate = parentSkipped;
+        if (settlements) {
+          for (const promise of settlements) {
+            void promise.then(
+              () => { if (!skipped) { this.update(); } },
+              (error) => {
+                console.error("KumoDOM delegated callback rejected:", error);
+                if (!skipped) {
+                  this.update();
+                }
+              },
+            );
+          }
+        }
+        if (handled && !skipped) {
           this.update();
         }
       }
@@ -436,6 +525,80 @@ function cleanupLifecycle(lifecycle: Lifecycle) {
   dispose?.();
 }
 
+function cleanupComponent(hooks: ComponentHooks) {
+  const { cleanup, disposers } = hooks;
+  delete hooks.cleanup;
+  delete hooks.disposers;
+  if (cleanup) {
+    for (const callback of cleanup) {
+      callback();
+    }
+  }
+  if (disposers) {
+    for (const dispose of disposers) {
+      dispose();
+    }
+  }
+}
+
+function renderComponent({ owner, component, props, fresh }: {
+  owner: HookOwner; component: Component; props: Props; fresh: boolean;
+}): View {
+  const hooks = owner.componentHooks;
+  if (hooks) {
+    cleanupComponent(hooks);
+    delete hooks.remove;
+  }
+  const outer = renderingComponent;
+  const outerFresh = creatingComponent;
+  renderingComponent = owner;
+  creatingComponent = fresh;
+  try {
+    return component(props);
+  } finally {
+    renderingComponent = outer;
+    creatingComponent = outerFresh;
+  }
+}
+
+function commitComponent({ hooks, events, fresh }: { hooks: ComponentHooks; events: Events; fresh: boolean }) {
+  const callbacks = hooks.commit;
+  delete hooks.commit;
+  if (callbacks) {
+    const queue = (events.afterPatch ??= []);
+    for (const callback of callbacks) {
+      queue.push(() => {
+        const result = callback();
+        if (typeof result === "function") {
+          (hooks.disposers ??= []).push(result);
+        } else if (result && typeof result === "object") {
+          void callbackPromise(result)?.then(
+            () => { if (fresh && hooks.active) { events.scheduleUpdate(); } },
+            (error) => {
+              console.error(`KumoDOM ${fresh ? "onCreate" : "onUpdate"} rejected:`, error);
+              if (fresh && hooks.active) {
+                events.scheduleUpdate();
+              }
+            },
+          );
+        }
+      });
+    }
+  }
+}
+
+function releaseComponent({ hooks, removals }: { hooks: ComponentHooks; removals: Cleanup[] | null }): Cleanup[] | null {
+  hooks.active = false;
+  cleanupComponent(hooks);
+  if (hooks.remove) {
+    for (const remove of hooks.remove) {
+      (removals ??= []).push(remove);
+    }
+    delete hooks.remove;
+  }
+  return removals;
+}
+
 function bindRef({ instance, value, vnode }: { instance: Instance; value: Ref; vnode: VNode }) {
   const { dom } = vnode;
   if (typeof value === "function") {
@@ -497,6 +660,9 @@ function releaseInstance(instance: Instance, events: Events, removals: (() => vo
     if (remove) {
       (removals ??= []).push(() => remove(vnode));
     }
+  }
+  if (instance.componentHooks) {
+    removals = releaseComponent({ hooks: instance.componentHooks, removals });
   }
   return removals;
 }
@@ -918,15 +1084,22 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
 
   const { type, key, props } = view;
   if (typeof type === "function" || type === Fragment) {
-    const child = typeof type === "function" ? type(props) : (props.children as View);
+    const fresh = instance === null;
     const host = instance ? parent : doc.createDocumentFragment();
     if (!instance) {
+      if (inheritsSvg(parent)) {
+        svgFragments.add(host as DocumentFragment);
+      }
       const first = doc.createComment("");
       const last = doc.createComment("");
       host.append(first, last);
       instance = { type, key, first, last, children: newScope() };
     }
+    const child = typeof type === "function" ? renderComponent({ owner: instance, component: type, props, fresh }) : (props.children as View);
     reconcile(host, instance.last, instance.children!, child, events);
+    if (instance.componentHooks) {
+      commitComponent({ hooks: instance.componentHooks, events, fresh });
+    }
     return instance;
   }
   if (typeof type !== "string") {
@@ -941,7 +1114,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
   const omitted = instance?.omitted ? instance : null;
   const mountedInstance = instance && !omitted;
   if (!instance || omitted) {
-    const node = doc.createElement(type);
+    const node = type === "svg" || inheritsSvg(parent) ? doc.createElementNS(svgNS, type) : doc.createElement(type);
     instance = { type, key, first: node, last: node, children: newScope() };
   }
   if (instance.block) {
@@ -1068,6 +1241,20 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
           }
           break;
         }
+        case "k-style": {
+          const { style } = node as HTMLElement | SVGElement;
+          if (style && value && typeof value === "object" && !Array.isArray(value)) {
+            for (const property of Object.keys(value)) {
+              const declaration = (value as Record<string, unknown>)[property];
+              if (declaration == null) {
+                style.removeProperty(property);
+              } else if (typeof declaration === "string" || typeof declaration === "number") {
+                style.setProperty(property, String(declaration));
+              }
+            }
+          }
+          break;
+        }
         case "k-text":
           ownChildren = true;
           vnode.children = value == null || value === "" || /^(script|style)$/.test(node.localName) ? [] : [String(value)];
@@ -1132,8 +1319,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
   if (!ownChildren && Object.hasOwn(props, "k-for")) {
     const collection = (vnode?.props ?? props)["k-for"];
     const render = vnode ? vnode.children[0] : props.children;
-    const compiled = compiledRepeat({ view, collection, render });
-    const fixed = compiled?.fixed;
+    const fixed = compiledRepeat({ view, collection, render })?.fixed;
     if (!Array.isArray(collection) || (!fixed && typeof render !== "function")) {
       throw new TypeError("k-for needs an array and a function child");
     }
@@ -1180,15 +1366,81 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
   return instance;
 }
 
-export function mount(destination: Element | string, App: Component): { update(): void } {
+function detachRootNodes(instance: Instance) {
+  if (instance.first !== instance.last) {
+    // A component or fragment range may also contain foreign children of the mount target.
+    for (const child of instance.children!.order) {
+      detachRootNodes(child);
+    }
+    instance.last.remove();
+  }
+  instance.first.remove();
+}
+
+export type Mount = {
+  update(): void;
+  unmount(): void;
+  preventUpdate(): void;
+  debouncedUpdate(timeout?: number): void;
+};
+
+export function mount(destination: Element | string, App: Component): Mount {
   const target = typeof destination === "string" ? document.querySelector(destination) : destination;
   if (!target || target.nodeType !== 1 || mounted.has(target)) {
     throw new TypeError("KumoDOM needs an unused element as mount target");
   }
-  const scope = newScope();
+  const scope: Scope & HookOwner = newScope();
+  let active = true;
+  let fresh = true;
   let rendering = false;
   let pending = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const finishUnmount = () => {
+    events.dispose();
+    let removals: (() => void)[] | null = null;
+    try {
+      try {
+        for (const instance of scope.order) {
+          removals = releaseInstance(instance, events, removals);
+        }
+        if (scope.componentHooks) {
+          removals = releaseComponent({ hooks: scope.componentHooks, removals });
+        }
+      } finally {
+        for (const instance of scope.order) {
+          detachRootNodes(instance);
+        }
+        scope.order.length = 0;
+        scope.keys.clear();
+        delete scope.componentHooks;
+      }
+      if (removals) {
+        for (const remove of removals) {
+          remove();
+        }
+      }
+    } finally {
+      mounted.delete(target);
+    }
+  };
+  const unmount = () => {
+    if (!active) {
+      return;
+    }
+    active = false;
+    pending = false;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (!rendering) {
+      finishUnmount();
+    }
+  };
   const update = () => {
+    if (!active) {
+      return;
+    }
     if (rendering) {
       pending = true;
       return;
@@ -1197,28 +1449,73 @@ export function mount(destination: Element | string, App: Component): { update()
     try {
       do {
         pending = false;
-        reconcile(target, null, scope, App({}), events);
+        const view = renderComponent({ owner: scope, component: App, props: {}, fresh });
+        reconcile(target, null, scope, view, events);
+        if (scope.componentHooks) {
+          commitComponent({ hooks: scope.componentHooks, events, fresh });
+        }
+        fresh = false;
         const callbacks = events.afterPatch;
-        if (callbacks) {
+        if (active && callbacks) {
           delete events.afterPatch;
           for (const callback of callbacks) {
             callback();
+            if (!active) {
+              break;
+            }
           }
         }
       } while (pending);
     } finally {
       delete events.afterPatch;
       rendering = false;
+      // Finish after reconciliation publishes the scope and the active commit stores its disposer.
+      if (!active) {
+        finishUnmount();
+      }
     }
   };
-  const events = new Events({ target, update });
+  const scheduleUpdate = (timeout = 42) => {
+    if (!active) {
+      return;
+    }
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      update();
+    }, timeout);
+  };
+  const events = new Events({ target, update, scheduleUpdate });
   mounted.add(target);
   try {
     update();
   } catch (error) {
+    active = false;
     events.dispose();
     mounted.delete(target);
     throw error;
   }
-  return { update };
+  return {
+    update,
+    unmount,
+    preventUpdate() {
+      if (activeDispatch === events) {
+        skipAutomaticUpdate = true;
+      }
+    },
+    debouncedUpdate(timeout = 42) {
+      if (!active) {
+        return;
+      }
+      if (!Number.isFinite(timeout) || timeout < 0 || timeout > 2_147_483_647) {
+        throw new RangeError("KumoDOM needs a valid debounce timeout in milliseconds");
+      }
+      if (activeDispatch === events) {
+        skipAutomaticUpdate = true;
+      }
+      scheduleUpdate(timeout);
+    },
+  };
 }

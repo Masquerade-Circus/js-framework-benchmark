@@ -642,3 +642,200 @@ export function mountCallbackRef(target: string) {
   ) : null);
   return { state, app, events };
 }
+
+export function mountUnmountResources({ target, onCleanup }: { target: string; onCleanup: () => void }) {
+  const ref = { current: null as Element | null };
+  const observer = new MutationObserver(() => {});
+  const lifecycle: [string, boolean][] = [];
+  const refEvents: string[] = [];
+  let renders = 0;
+  let releases = 0;
+  let attachedVNode: MountedVNode | null = null;
+
+  function childRef(dom: Element | null, vnode: MountedVNode) {
+    if (dom === null) {
+      refEvents.push(vnode === attachedVNode ? "detach" : "wrong association");
+      attachedVNode = null;
+      return;
+    }
+    attachedVNode = vnode;
+    refEvents.push("attach");
+    return () => { refEvents.push("release"); };
+  }
+
+  const app = mount(target, () => {
+    renders++;
+    return (
+      <>
+        <section id="unmount-resources" k-ref={ref}
+          k-create={({ dom }) => {
+            observer.observe(dom, { attributes: true, attributeFilter: ["data-probe"] });
+            return () => { releases++; observer.disconnect(); };
+          }}
+          k-cleanup={({ dom }) => { lifecycle.push(["parent cleanup", dom.isConnected]); }}
+          k-remove={({ dom }) => { lifecycle.push(["parent remove", dom.isConnected]); }}>
+          <span k-keep k-ref={childRef}
+            k-cleanup={({ dom }) => { lifecycle.push(["child cleanup", dom.isConnected]); onCleanup(); }}
+            k-remove={({ dom }) => { lifecycle.push(["child remove", dom.isConnected]); }} />
+        </section>
+        <aside id="unmount-resources-sibling" />
+      </>
+    );
+  });
+  return { app, ref, lifecycle, refEvents, observer, counts: () => ({ renders, releases }) };
+}
+
+export function mountUnmountRequest({ target, phase, request }: {
+  target: string;
+  phase: "patch" | "commit" | "event";
+  request: () => void;
+}) {
+  const state = { armed: false, renders: 0, commitResourceOpen: false };
+  directive("contract-unmount-request", (armed) => {
+    if (phase === "patch" && armed === true) {
+      request();
+    }
+  });
+  const app = mount(target, () => {
+    state.renders++;
+    return (
+      <section id="unmount-request" k-contract-unmount-request={state.armed}
+        k-update={() => {
+          if (phase === "commit" && state.armed) {
+            state.commitResourceOpen = true;
+            request();
+            return () => { state.commitResourceOpen = false; };
+          }
+        }}>
+        <button type="button" onclick={() => {
+          if (phase === "event") {
+            request();
+          }
+        }}>Close</button>
+        {state.armed ? <output>Closing</output> : null}
+      </section>
+    );
+  });
+  return { app, state };
+}
+
+// Namespace import in the browser scenarios keeps missing APIs from breaking unrelated cases at bundle time.
+export * as capabilityRuntime from "../src/kumodom";
+
+export function mountStylePanel(target: string) {
+  const styles: Record<string, string | number | null | undefined> = { color: "blue", "z-index": 2, "--accent": "sky" };
+  const state = { enabled: false };
+  const app = mount(target, () => (
+    <output {...(state.enabled ? { "k-style": styles } : {})} />
+  ));
+  return { app, state, styles };
+}
+
+export function mountSvgDiagram(target: string) {
+  const state = { viewBox: "0 0 40 20", x: 4 };
+  const app = mount(target, () => (
+    <svg id="svg-diagram" viewBox={state.viewBox}>
+      <g id="svg-points">
+        <circle cx={state.x} cy={5} r={2} />
+      </g>
+      <foreignObject x="0" y="0" width="20" height="10">
+        <div id="svg-caption">Caption<svg id="svg-icon"><path d="M0 0 L4 4" /></svg></div>
+      </foreignObject>
+    </svg>
+  ));
+  return { app, state };
+}
+
+export function mountSvgContents(target: Element) {
+  function Contents() {
+    return <><g><circle cx="6" cy="5" r="2" /></g></>;
+  }
+  return mount(target, () => <Contents />);
+}
+
+export function mountActionPanel({ target, action }: { target: Element; action: (state: { value: string }) => unknown }) {
+  const state = { value: "Idle", renders: 0 };
+  const app = mount(target, () => {
+    state.renders++;
+    return (
+      <section>
+        <button type="button" onclick={() => action(state)}>Run</button>
+        <button type="button" onclick={() => { state.value = "Next click"; }}>Next</button>
+        <output>{state.value}</output>
+      </section>
+    );
+  });
+  return { app, state };
+}
+
+type ComponentHooks = {
+  onCreate(callback: () => void | (() => void) | Promise<void>): void;
+  onUpdate(callback: () => void | (() => void)): void;
+  onCleanup(callback: () => void): void;
+  onRemove(callback: () => void): void;
+};
+
+export function mountHookedRows({ target, hooks }: { target: Element; hooks: ComponentHooks }) {
+  const state = { rows: [{ id: 7, label: "North" }, { id: 11, label: "South" }] };
+  const events: [number, string, string | null][] = [];
+  function Row({ row }: { row: StatusRow }) {
+    const record = (phase: string) => {
+      const node = target.querySelector(`[data-hook-row="${row.id}"]`);
+      events.push([row.id, phase, node?.textContent ?? null]);
+    };
+    hooks.onCreate(() => {
+      record("create");
+      return () => { record("release create"); };
+    });
+    hooks.onUpdate(() => {
+      record("update");
+      return () => { record("release update"); };
+    });
+    hooks.onCleanup(() => { record("cleanup"); });
+    hooks.onRemove(() => { record("remove"); });
+    return <output data-hook-row={row.id}>{row.label}</output>;
+  }
+  const app = mount(target, () => (
+    <section k-for={state.rows}>{(row: StatusRow) => <Row key={row.id} row={row} />}</section>
+  ));
+  return { app, state, events };
+}
+
+export function mountAsyncCreate({ target, hooks, load }: {
+  target: Element;
+  hooks: Pick<ComponentHooks, "onCreate">;
+  load: () => Promise<string>;
+}) {
+  const state = { value: "Loading" };
+  return mount(target, () => {
+    hooks.onCreate(async () => {
+      try {
+        state.value = await load();
+      } catch (error) {
+        state.value = "Failed";
+        throw error;
+      }
+    });
+    return <output>{state.value}</output>;
+  });
+}
+
+export async function waitForOutput(output: Element, value: string) {
+  if (output.textContent === value) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const observer = new MutationObserver(() => {
+      if (output.textContent === value) {
+        clearTimeout(deadline);
+        observer.disconnect();
+        resolve();
+      }
+    });
+    const deadline = setTimeout(() => {
+      observer.disconnect();
+      reject(new Error(`Expected output ${value}, found ${output.textContent}`));
+    }, 1500);
+    observer.observe(output, { characterData: true, childList: true, subtree: true });
+  });
+}
