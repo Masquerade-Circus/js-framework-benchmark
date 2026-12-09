@@ -27,6 +27,7 @@
     "paths": {
       "@axiu/*": ["./src/*"],
       "axiu/jsx-runtime": ["./src/jsx-runtime.ts"],
+      "axiu/jsx-dev-runtime": ["./src/jsx-dev-runtime.ts"],
       "axiu/compiler-runtime": ["./src/axiu.ts"]
     }
   },

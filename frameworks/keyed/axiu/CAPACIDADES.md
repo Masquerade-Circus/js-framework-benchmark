@@ -16,7 +16,7 @@ Axiu es un framework declarativo de JSX/TSX para el DOM. La aplicación declara 
 
 | API o herramienta | Comportamiento |
 | --- | --- |
-| `mount(destino, App)` | Montar el componente raíz en un selector CSS o un elemento del DOM. Devuelve el objeto que representa ese montaje. |
+| `mount(destino, entrada)` | Montar un componente función o una vista en un selector CSS o un elemento del DOM. El primer parche [reconcilia el contenido existente](#montaje-sobre-dom-existente). Devuelve el objeto que representa ese montaje. |
 | `app.update()` | Revisar el montaje sin argumentos cuando la aplicación cambia datos fuera de un callback JSX, por ejemplo, al recibir una respuesta de red. |
 | `app.unmount()` | Retirar el DOM y los recursos del montaje, conservar los hijos ajenos del destino y permitir otro montaje en ese elemento. El objeto anterior queda inerte. |
 | `app.preventUpdate()` | Omitir las actualizaciones automáticas del evento delegado activo en ese montaje. |
@@ -71,7 +71,7 @@ Crear e insertar son operaciones distintas. El descriptor JSX todavía no posee 
 | Interpretar JSX | Distinguir elementos nativos, componentes y fragmentos admitidos. Separar `key` de las props que llegan al DOM. | [HTML](tmp/x-robot/kd-jsx.html) · [SVG](tmp/x-robot/kd-jsx.svg) · [Mermaid](tmp/x-robot/kd-jsx.mmd) · [PlantUML](tmp/x-robot/kd-jsx.puml) · [JSON](tmp/x-robot/kd-jsx.json) |
 | Normalizar hijos | Conservar texto y números, incluido `0`. Omitir `null`, `undefined` y booleanos según la política propuesta. Recorrer colecciones en orden sin perder sus ámbitos. Diagnosticar tipos no admitidos. | [HTML](tmp/x-robot/kd-normalizar-hijos.html) · [SVG](tmp/x-robot/kd-normalizar-hijos.svg) · [Mermaid](tmp/x-robot/kd-normalizar-hijos.mmd) · [PlantUML](tmp/x-robot/kd-normalizar-hijos.puml) · [JSON](tmp/x-robot/kd-normalizar-hijos.json) |
 | Crear un nodo | Usar el constructor nativo o una plantilla compilada compatible. Cada instancia requiere sus propios nodos. La elección entre código de creación y clonación se mide con la misma vista. | [HTML](tmp/x-robot/kd-crear-nodo.html) · [SVG](tmp/x-robot/kd-crear-nodo.svg) · [Mermaid](tmp/x-robot/kd-crear-nodo.mmd) · [PlantUML](tmp/x-robot/kd-crear-nodo.puml) · [JSON](tmp/x-robot/kd-crear-nodo.json) |
-| Montar una raíz | Resolver el destino una vez, definir el rango propio y conservar el DOM ajeno. Como política inicial, rechazar un destino ausente o un montaje repetido sobre el mismo ámbito. | [HTML](tmp/x-robot/kd-montar-raiz.html) · [SVG](tmp/x-robot/kd-montar-raiz.svg) · [Mermaid](tmp/x-robot/kd-montar-raiz.mmd) · [PlantUML](tmp/x-robot/kd-montar-raiz.puml) · [JSON](tmp/x-robot/kd-montar-raiz.json) |
+| Montar una raíz | Resolver el destino una vez y rechazar un destino ausente o un montaje repetido sobre el mismo ámbito. El primer parche [reconcilia el contenido inicial del contenedor](#montaje-sobre-dom-existente) y conserva el DOM fuera de él. | [HTML](tmp/x-robot/kd-montar-raiz.html) · [SVG](tmp/x-robot/kd-montar-raiz.svg) · [Mermaid](tmp/x-robot/kd-montar-raiz.mmd) · [PlantUML](tmp/x-robot/kd-montar-raiz.puml) · [JSON](tmp/x-robot/kd-montar-raiz.json) |
 | Montar un subárbol | Preparar props y enlaces con el estado final e insertar en su ubicación. Una fila nueva inicializa su clase de selección al montarse. | [HTML](tmp/x-robot/kd-montar-subarbol.html) · [SVG](tmp/x-robot/kd-montar-subarbol.svg) · [Mermaid](tmp/x-robot/kd-montar-subarbol.mmd) · [PlantUML](tmp/x-robot/kd-montar-subarbol.puml) · [JSON](tmp/x-robot/kd-montar-subarbol.json) |
 | Compilar bloques JSX | Emitir escritores para puntos dinámicos conocidos. Usar el runtime genérico cuando la forma no sea demostrable. JSX, TypeScript y el build deben conservar el mismo contrato en ambas rutas. | [HTML](tmp/x-robot/kd-compilar.html) · [SVG](tmp/x-robot/kd-compilar.svg) · [Mermaid](tmp/x-robot/kd-compilar.mmd) · [PlantUML](tmp/x-robot/kd-compilar.puml) · [JSON](tmp/x-robot/kd-compilar.json) |
 
@@ -132,7 +132,7 @@ Estas operaciones completan el contrato de un motor de interfaz general. El benc
 | Crear y actualizar SVG | Implementado en el runtime genérico. Axiu conserva los nombres de atributos como `viewBox` y no resuelve prefijos de atributos como `xlink:`. `ax-for` dentro de SVG queda fuera del contrato. | [HTML](tmp/x-robot/kd-svg.html) · [SVG](tmp/x-robot/kd-svg.svg) · [Mermaid](tmp/x-robot/kd-svg.mmd) · [PlantUML](tmp/x-robot/kd-svg.puml) · [JSON](tmp/x-robot/kd-svg.json) |
 | Validar y diagnosticar | Identificar destinos inválidos, tipos no admitidos y claves duplicadas en su ámbito. Evitar diagnósticos costosos dentro del tramo de escritura cuando sea posible. Documentar límites del respaldo de cada API. | [HTML](tmp/x-robot/kd-diagnosticos.html) · [SVG](tmp/x-robot/kd-diagnosticos.svg) · [Mermaid](tmp/x-robot/kd-diagnosticos.mmd) · [PlantUML](tmp/x-robot/kd-diagnosticos.puml) · [JSON](tmp/x-robot/kd-diagnosticos.json) |
 
-El runtime vigente todavía no incluye SSR ni hidratación. Se diseñarán por separado en la [siguiente etapa del núcleo](#siguiente-etapa-del-nucleo). Portales, router, store propio, contexto global, concurrencia, virtualización y transiciones no forman parte del núcleo actual.
+El runtime admite la [adopción del DOM existente](#montaje-sobre-dom-existente) al montar en el navegador, sin una API `hydrate()` separada. SSR queda para una etapa posterior. Portales, router, store propio, contexto global, concurrencia, virtualización y transiciones no forman parte del núcleo actual.
 
 <a id="directivas-incorporadas"></a>
 
@@ -146,7 +146,7 @@ Las directivas se aplican en orden de props. Si una directiva personalizada devu
 
 `ax-style` acepta nombres CSS como `margin-left` y propiedades personalizadas como `--accent`. Escribe cadenas y números sin unidades implícitas ni soporte especial para `!important`. Para retirar una declaración, incluye su nombre con `null` o `undefined`. Omitir una clave o retirar la directiva no modifica las declaraciones que ya se escribieron. La directiva no guarda ni restaura valores previos. Si la aplicación mezcla `style` con `ax-style`, debe coordinar ambas escrituras. El atributo `style` conserva su contrato ordinario.
 
-Los componentes POJO todavía no están implementados. `ax-model` y los alias `v-*` quedan fuera. El [fixture de navegador](tests/panels.tsx) prueba las directivas con y sin el pase de compilación. Usa los casos `Axiu built-ins:` y `Axiu ax-style:` de [`browser-contract.test.mjs`](tests/browser-contract.test.mjs) con un filtro por nombre y el [límite de memoria local](README.md#rendimiento-y-límite-de-memoria).
+Los componentes POJO, `ax-model` y los alias `v-*` quedan fuera. El [fixture de navegador](tests/panels.tsx) prueba las directivas con y sin el pase de compilación. Usa los casos `Axiu built-ins:` y `Axiu ax-style:` de [`browser-contract.test.mjs`](tests/browser-contract.test.mjs) con un filtro por nombre y el [límite de memoria local](README.md#rendimiento-y-límite-de-memoria).
 
 ### Objetivo: directivas personalizadas
 
@@ -183,41 +183,43 @@ Importa `onCreate`, `onUpdate`, `onCleanup` y `onRemove` del módulo de `mount`.
 
 <a id="siguiente-etapa-del-nucleo"></a>
 
-## Siguiente etapa del núcleo: montaje, extensiones y renderizado
+## Estado del núcleo: montaje, JSX y extensiones
 
-Esta sección registra el alcance por implementar. Las firmas de esta etapa todavía no forman parte de la API vigente. Axiu incorporará capacidades con su propio contrato, sin alias `v-*` ni una raíz global. Los módulos adicionales vienen después de completar el núcleo. `ax-model`, `ax-for` dentro de SVG y `trust()` quedan fuera de esta etapa.
+Axiu amplió `mount`, incorporó la adopción del DOM en el primer montaje y añadió la entrada JSX de desarrollo y las extensiones que se describen abajo, incluido el parche local con `updateVnode`. Axiu conserva su propio contrato, sin alias `v-*` ni una raíz global. `renderToString()` y SSR quedan para más adelante. Los módulos adicionales vienen después del núcleo. `ax-model`, `ax-for` dentro de SVG y `trust()` quedan fuera de esta etapa. `ax-html` conserva su contrato de saneamiento.
 
 ### Montaje y construcción de vistas
 
-**Pendiente aprobado: ampliar `mount`.** El destino seguirá siendo un selector CSS o un `Element`. El motor normalizará el segundo argumento de `mount(destino, entrada)` **una vez por montaje**:
+El destino de `mount` es un selector CSS o un `Element`. El motor normaliza el segundo argumento de `mount(destino, entrada)` **una vez por montaje**:
 
 1. Para una función, crea un descriptor de componente.
 2. Si ya es un descriptor de componente, conserva ese mismo descriptor, con sus props y su clave.
 3. Para cualquier otro valor, crea un descriptor de componente con una función estable que devuelve ese valor. La salida sigue las reglas de `View`. Un número como `0`, un nodo JSX nativo, un fragmento o una lista son vistas admitidas. Envolver una entrada no convierte un `Node` del navegador ni un objeto arbitrario en una vista válida.
 
-`mount` seguirá devolviendo un `app` independiente. La normalización no requiere agregar anclas DOM a la raíz ni repetir la clasificación en `app.update()`.
+`mount` devuelve un `app` independiente. La normalización no requiere agregar anclas DOM a la raíz ni repetir la clasificación en `app.update()`.
 
 `element(type, props, key?)` es hoy el mismo constructor que `jsx`. Cumple el papel manual de `v()` en Valyrian, con una firma distinta: Axiu recibe los hijos en `props.children` y la clave aparte. `v(tag, props, ...children)` recibe hijos variádicos y extrae `key` de las props. Se conserva `element()` sin añadir `v()` como alias ni copiar su clase `Vnode`.
 
-Se agregará la entrada **`jsx-dev-runtime` con `jsxDEV`**, junto con `Fragment` y los tipos JSX que necesite el compilador. La propuesta es producir el mismo descriptor que `jsx` y mantener los metadatos de depuración fuera del bundle de producción.
+La entrada **`jsx-dev-runtime`** exporta `jsxDEV`, `Fragment` y el espacio de tipos `JSX`. `jsxDEV` produce el mismo descriptor que `jsx` y no incorpora los metadatos de depuración al descriptor.
 
-**Pendiente aprobado: componentes POJO.** Un objeto con `view` se ejecutará con el objeto como `this`, sin compartir hooks entre dos instancias montadas del mismo objeto. Hay dos rutas que vale la pena contrastar: adaptar el objeto a una función estable una vez por definición, lo que conserva el despacho actual a cambio de una llamada adicional al usarlo, o aceptar el objeto directamente en JSX y resolver `view` solo al encontrar ese tipo en el runtime genérico. La segunda opción evita el adaptador explícito, pero puede añadir comprobaciones o volver más variable el despacho. Ninguna requiere revisar cada fila HTML compilada. El costo aún no se ha medido. Queda por decidir si el objeto POJO también puede pasarse directamente como raíz, además de montarse por medio de un descriptor de componente.
+**Componentes POJO excluidos por decisión de alcance.** Axiu no incorporó objetos con `view` como tipos JSX, raíces directas ni tipos de descriptores. Tampoco incorporó un adaptador ni una transformación previa a `tsc --noEmit`. La exploración quedó aislada.
 
 ### Estado del motor y operaciones de extensión
 
-Se necesita leer el estado del motor para un montaje o una invocación SSR, así como consultar directivas y props reservadas, reservar nombres, escribir atributos y solicitar parches locales. Se consideraron tres superficies: una fachada `extensions` común, registros configurables por montaje o solicitud y exports pequeños que aprovechan `directive()` y el objeto `app` actuales. La fachada agrupa el descubrimiento a costa de una API más indirecta. Los registros aislados dan políticas distintas a cada consumidor, pero obligan a resolver su compatibilidad con el compilador. Los exports pequeños son la propuesta inicial. Dejan el aislamiento de registros configurables para un caso que lo requiera, sin compartir el estado activo de los montajes o las solicitudes.
+Axiu usa exports que aprovechan `directive()` y el objeto `app`. Cada montaje conserva su propio estado activo. El contexto por invocación se retomará cuando se incorpore SSR.
 
-| API por implementar | Límite y comportamiento |
+| API | Límite y comportamiento |
 | --- | --- |
-| `getAppState(app?)` | Sin argumento, devuelve una vista de solo lectura del contexto activo durante un callback síncrono, o `null` si no hay uno. Con `app`, consulta ese montaje específico incluso fuera del render y devuelve `null` si se retiró. El contexto identifica entorno, fase y, cuando existen, montaje y evento. SSR tiene un contexto por invocación y carece de evento y DOM del navegador. Después de `await`, un módulo usa el `app` o el contexto que recibió explícitamente. Esta API describe el motor, no los datos del Store. |
+| `getAppState(app?)` | Sin argumento, devuelve una vista de solo lectura del contexto activo durante un callback síncrono, o `null` si no hay uno. Con `app`, consulta ese montaje específico incluso fuera del render y devuelve `null` si se retiró. El contexto identifica la fase, el montaje y, cuando existe, el evento. Después de `await`, un módulo usa el `app` o el contexto que recibió explícitamente. Esta API describe el motor, no los datos del Store. |
 | `directives` y `reservedProps` | Exportar vistas de consulta sin mutadores en JavaScript. `directive(name, callback)` conserva el registro de directivas y la protección de nombres incorporados. |
-| `setPropNameReserved(name)` | Inicio recomendado: reservar nombres `ax-*` antes de montar, sin tocar los escritores de atributos ordinarios. Si hacen falta nombres como `title`, el compilador y el runtime deberán aplicar la misma política, también a los atributos estáticos. Resolverla al elegir el bloque o usar el respaldo genérico antes de crear el DOM, sin una consulta por escritura compilada. |
-| `setAttribute(name, value, vnode)` | Usar el orden de argumentos de Valyrian. Sobre un VNode vigente emitido por el motor, aplicar la política de atributos del montaje y mantener sincronizados el VNode y el registro de lo aplicado. Los handlers válidos pasan por la delegación existente. La operación respeta las props reservadas y excluye eventos inline y vías de HTML crudo. |
-| `updateVnode(vnode)` | Actualizar localmente el VNode a partir de sus propios hijos declarados. Si hay componentes hijos, volver a ejecutarlos y reconciliar el resultado. Mantener el elemento objetivo, su clave y el orden de parche y commit, sin reentrar en un parche en curso. El motor gestiona la limpieza según el ciclo de vida, sin un parámetro público para omitirla. |
+| `setPropNameReserved(name)` | Reservar antes de montar tanto nombres `ax-*` como atributos ordinarios, por ejemplo `title`. La reserva excluye la prop de la escritura declarativa al DOM y no registra una directiva. Debe surtir el mismo efecto en el runtime genérico y en la ruta compilada, incluso si el valor es estático. |
+| `setAttribute(name, value, vnode)` | Usar el orden de argumentos de Valyrian. Sobre un VNode vigente emitido por el motor, aplicar la política de atributos del montaje y mantener sincronizados el VNode y el registro de lo aplicado. Bloquear las escrituras de nombres reservados, incluidos los atributos ordinarios que reserve el usuario, aun cuando la llamada venga de una directiva. Los handlers válidos pasan por la delegación existente. La operación excluye eventos inline y vías de HTML crudo. |
+| `updateVnode(vnode)` | Actualizar localmente el VNode a partir de sus propios hijos declarados, incluidas las regiones `ax-for`. Si hay componentes hijos, volver a ejecutarlos y reconciliar el resultado. Mantener el elemento objetivo, su clave y el orden de parche y commit, sin reentrar en un parche en curso. El motor gestiona la limpieza según el ciclo de vida, sin un parámetro público para omitirla. |
 
-Las dos operaciones reciben una referencia del motor, por ejemplo, el `vnode` que recibe una directiva. El motor comprueba su propiedad y vigencia al aplicar la operación. No hace falta exponer `.vnode` en el DOM, materializar VNodes en filas compiladas ni publicar mapas, colas o ámbitos privados. `updateVnode` reutiliza las declaraciones de hijos y las reglas del reconciliador. Un hijo nativo ya construido conserva las props con las que se declaró, mientras que un componente hijo puede producir una vista nueva al ejecutarse. La actualización local no vuelve a ejecutar a los ancestros. `createElement` y `updateAttributes` no se añadieron a la lista solicitada de exports. Queda por acordar si una reserva puede afectar nombres ordinarios.
+`setAttribute` y `updateVnode` reciben una referencia vigente del motor, por ejemplo, el `vnode` que recibe una directiva. Si hay un parche en curso, `updateVnode` difiere su solicitud y vuelve a comprobar la vigencia antes de aplicarla. No hace falta exponer `.vnode` en el DOM, materializar VNodes en filas compiladas ni publicar mapas, colas o ámbitos privados. El parche local reutiliza las declaraciones de hijos y las reglas del reconciliador. Un hijo nativo ya construido conserva las props con las que se declaró, mientras que un componente hijo puede producir una vista nueva al ejecutarse. La actualización local no vuelve a ejecutar a los ancestros ni a los hermanos. `createElement` y `updateAttributes` no se añadieron a la lista solicitada de exports.
 
-Ejemplo de uso propuesto:
+Por ejemplo, tras `setPropNameReserved("title")`, el motor omite la escritura declarativa de `title` y también bloquea `setAttribute("title", valor, vnode)`.
+
+Ejemplo de uso:
 
 ```ts
 directive("label", (value, vnode) => {
@@ -228,18 +230,21 @@ const app = mount("#panel", element("section", { "ax-label": "Resumen" }))
 const engineState = getAppState(app)
 ```
 
-### Hidratación y SSR son entradas separadas
+### Montaje sobre DOM existente
 
-**Hidratación.** La propuesta `hydrate(destino, entrada)` adopta el DOM de un ámbito explícito y devuelve un `app`. El conversor DOM a VNodes de Valyrian sirve de referencia para capturar elementos, texto, atributos y referencias a nodos. **Para Axiu, adoptar esos nodos cuenta como un montaje nuevo**, aunque conserve los nodos DOM compatibles. La captura no aporta claves, handlers ni historial de ciclo de vida de un montaje anterior. Las directivas reciben `oldProps` ausente, corren `ax-create` y `onCreate` en vez de sus callbacks de actualización, y el motor registra los eventos y refs declarados por la primera vista cliente. Las claves de esa vista empiezan a gobernar la identidad a partir de ese montaje. La regla sobre eventos se refiere a los registros del motor, no a eliminar listeners nativos que pertenezcan a código ajeno. El montaje ordinario sigue dejando intacto el DOM ajeno. Antes de implementar, queda por acordar si una discrepancia estructural produce un error o se repara dentro del menor rango propio.
+**`mount(destino, entrada)` es la única entrada de montaje en el navegador.** Si el destino contiene nodos, `mount` captura sus hijos antes del primer parche. El motor inspecciona los descendientes a medida que los reconcilia y reutiliza los compatibles. La aplicación no necesita llamar al conversor interno ni usar una API `hydrate()` separada. Axiu conserva el `app` independiente que devuelve cada montaje y no añade `.vnode` a los nodos DOM.
 
-**SSR.** La propuesta `renderToString(entrada)` evalúa una vista y serializa HTML con escape según el contexto, sin instalar eventos, refs ni efectos propios del navegador. Valyrian usa un adaptador DOM en Node para montar y obtener el HTML. Su `trust(html)` permite incluir marcado crudo, que parsea y convierte a VNodes sin sanearlo. Axiu no incorporará `trust()` en esta etapa. `ax-html` mantiene su garantía de saneamiento. En servidor, ese uso necesita una política de saneamiento equivalente o un rechazo explícito, nunca una conversión automática a HTML crudo.
+**El primer parche reconcilia el contenido del contenedor por posición.** Conserva los nodos compatibles, ajusta atributos y texto, reemplaza los nodos incompatibles, crea los que faltan y retira los que sobran. Por ejemplo, si `#app` contiene `<p>Anterior</p><aside>Extra</aside>` y `mount("#app", <p>Nuevo</p>)` recibe esa vista, el motor conserva el mismo `<p>`, cambia su texto y retira el `<aside>`. El contenedor y el DOM fuera de él quedan intactos. La captura no recupera claves. Las claves de la primera vista cliente se aplican al adoptar los nodos y gobiernan la identidad en los parches posteriores.
+
+**Adoptar el DOM cuenta como un montaje nuevo.** Los atributos capturados sirven para calcular el parche, pero las directivas reciben `oldProps` como `undefined`. Axiu ejecuta `ax-create` y `onCreate` en lugar de los callbacks de actualización e instala los eventos y refs declarados en la vista cliente. Los registros de eventos y de ciclo de vida pertenecen al montaje nuevo. Esto no implica retirar listeners nativos instalados por código ajeno en un nodo que se reutiliza.
 
 ### Criterios antes de incorporar los módulos
 
-- Comprobar la misma vista con y sin el pase de compilación. Verificar identidad al reordenar, aislamiento entre montajes y entre invocaciones SSR, vigencia de referencias y orden de limpieza y commit en los parches de extensiones.
-- Probar hidratación con HTML existente sin necesitar SSR. Comprobar que reutilizar DOM compatible ejecuta la creación una vez, no hereda claves ni handlers y permite reconciliar por las claves del cliente en los pases posteriores. Para SSR, comprobar el HTML y su escape sin hidratarlo. Después comprobar ambas entradas juntas.
+- Comprobar la misma vista con y sin el pase de compilación. Verificar identidad al reordenar, aislamiento entre montajes, vigencia de referencias y orden de limpieza y commit en los parches de extensiones.
+- Montar sobre HTML existente, sin necesitar SSR. Comprobar que el primer parche conserva los nodos compatibles, reemplaza los incompatibles, crea los que faltan, retira los sobrantes y no toca el DOM fuera del destino. Verificar que los hooks de creación se ejecutan una vez, que los eventos y refs vienen de la primera vista cliente y que las claves conservan la identidad en un reordenamiento posterior.
 - Probar que `updateVnode(vnode)` publica los cambios que lee un componente hijo al ejecutarse de nuevo, sin recibir hijos nuevos ni renderizar el resto del montaje.
-- Para los cambios en rutas compartidas, partir del mismo runtime y Store, comparar cada cambio por separado y luego la combinación. Con POJO, contrastar primero el costo de admitirlo en una vista que solo usa funciones y luego el costo de usarlo en una vista equivalente. Separar primer montaje y actualizaciones, con JSX genérico y compilado. Medir al menos 20 pares alternados por contraste y reportar tiempo, memoria y WGM conforme al [protocolo del proyecto](../../../AGENTS.md#mediciones-fuera-de-js-framework-benchmark). Una regresión reproducible en vistas sin POJO o sin extensiones obliga a revisar dónde se cobra ese costo antes de elegir la variante.
+- Comprobar que reservar `title` impide la escritura declarativa de valores estáticos y dinámicos en ambas rutas y que `setAttribute` tampoco modifica ese atributo.
+- Para los cambios en rutas compartidas, partir del mismo runtime, vista y Store, comparar cada cambio contra el estado anterior y el acumulado contra la base. Para una extensión, separar el costo de incorporarla sin invocarla del costo de usarla. Separar primer montaje y actualizaciones, con JSX genérico y compilado. Medir al menos 20 pares alternados por contraste y reportar tiempo, memoria y WGM conforme al [protocolo del proyecto](../../../AGENTS.md#mediciones-fuera-de-js-framework-benchmark). Una regresión reproducible obliga a revisar dónde se cobra ese costo antes de elegir la variante.
 
 Referencias: [runtime de Valyrian.js 9.3.3](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/index.ts), [contrato del núcleo](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/docs/3.1-runtime-core.md) y [renderizador de Node](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/node/index.ts).
 

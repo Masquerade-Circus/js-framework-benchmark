@@ -13,7 +13,8 @@ function inheritsSvg(parent: Parent): boolean {
     ? parent.namespaceURI === svgNS && parent.localName !== "foreignObject"
     : svgFragments.has(parent);
 }
-type Scope = { order: Instance[]; keys: Map<Key, Instance>; positionsDirty?: true };
+type DomCursor = { nodes: ChildNode[]; index: number };
+type Scope = { order: Instance[]; keys: Map<Key, Instance>; positionsDirty?: true; hydration?: DomCursor };
 type Callback = (this: Element, event: Event) => unknown;
 type SharedCallback = (row: unknown) => unknown;
 type BoundHandler = { invoke: SharedCallback; values: unknown[]; index: number };
@@ -40,6 +41,9 @@ type Shape = {
   eventSlots: { index: number; type: string }[];
   childSlots: number[];
   describe: (values: unknown[]) => JSX.Element;
+  bindAdopted?: (record: BlockRecord, events: Events) => void;
+  locateAdopted?: (root: Element) => Element[];
+  specialize?: (reserved: ReadonlySet<string>) => Shape;
 };
 type Region = {
   scope: Scope;
@@ -58,6 +62,7 @@ type Instance = HookOwner & {
   last: ChildNode;
   children?: Scope;
   props?: Props;
+  capturedAttrs?: Record<string, string>;
   directiveAttrs?: Set<string>;
   lifecycle?: Lifecycle;
   omitted?: true;
@@ -73,7 +78,44 @@ const newScope = (): Scope => ({ order: [], keys: new Map() });
 const internalProps = new Set(["children", "key", "ax-for", "ax-keep"]);
 const lifecycleProps = new Set(["ax-create", "ax-update", "ax-cleanup", "ax-remove"]);
 const builtInProps = new Set(["ax-if", "ax-show", "ax-text", "ax-class", "ax-style", "ax-html", "ax-ref"]);
-const directives = new Map<string, Directive>();
+const registeredDirectives = new Map<string, Directive>();
+let extraReserved: Set<string> | null = null;
+const reservedShapes = new WeakMap<Shape, { size: number; shape: Shape }>();
+
+function attributeName(name: string): string {
+  const normalized = name.toLowerCase();
+  return normalized === "classname" ? "class" : normalized;
+}
+
+export function setPropNameReserved(name: string): void {
+  if (typeof name !== "string" || !name || /[\s\0"'<>/=]/u.test(name)) {
+    throw new TypeError("Axiu needs an attribute name to reserve");
+  }
+  (extraReserved ??= new Set()).add(attributeName(name));
+}
+
+function specializedShape(shape: Shape, names: Set<string>): Shape {
+  const cached = reservedShapes.get(shape);
+  if (cached?.size === names.size) {
+    return cached.shape;
+  }
+  const specialized = shape.specialize?.(names) ?? shape;
+  reservedShapes.set(shape, { size: names.size, shape: specialized });
+  return specialized;
+}
+
+function isReservedProp(name: string): boolean {
+  return internalProps.has(name) || lifecycleProps.has(name) || builtInProps.has(name);
+}
+
+export const directives = /* @__PURE__ */ Object.freeze({
+  has: (name: string): boolean => registeredDirectives.has(name),
+  get: (name: string): Directive | null => registeredDirectives.get(name) ?? null,
+});
+
+export const reservedProps = /* @__PURE__ */ Object.freeze({
+  has: (name: string): boolean => isReservedProp(name) || (extraReserved?.has(attributeName(name)) ?? false),
+});
 
 let renderingComponent: HookOwner | null = null;
 let creatingComponent = false;
@@ -113,23 +155,25 @@ export function directive(name: string, callback: Directive): void {
     throw new TypeError("Axiu needs a directive name and callback");
   }
   const prop = `ax-${name}`;
-  if (internalProps.has(prop) || lifecycleProps.has(prop) || builtInProps.has(prop)) {
+  if (isReservedProp(prop)) {
     throw new TypeError(`Axiu reserves ${prop}`);
   }
-  directives.set(prop, callback);
+  registeredDirectives.set(prop, callback);
 }
 
 const childSlots = new WeakMap<Element, Scope>();
 
 export function defineBlock(
-  create: Shape["create"], names: (string | null)[], nodeIndices: number[], describe: Shape["describe"], locate: ((root: Element) => Element[]) | undefined,
+  create: (doc: Document, reserved?: ReadonlySet<string>) => ReturnType<Shape["create"]>,
+  names: (string | null)[], nodeIndices: number[], describe: Shape["describe"], locate: ((root: Element) => Element[]) | undefined,
   bind: (writers: (Writer | null)[]) => Shape["apply"],
   shared: Record<number, SharedCallback> = {},
+  locateAdopted = locate,
+  attributeNames?: readonly string[],
 ): Shape {
   const eventSlots: Shape["eventSlots"] = [];
   const sharedSlots = new Map(Object.entries(shared).map(([i, invoke]) => [Number(i), invoke]));
   const dynamicChildren: number[] = [];
-  const templates = new WeakMap<Document, Element>();
   const writers = names.map((name, index): Writer | null => {
       if (name === "ax-keep") {
         // The generated guard still uses this value slot, but never calls a writer for it.
@@ -184,16 +228,23 @@ export function defineBlock(
         }
       };
   });
-  return {
-    create: locate ? (doc) => {
+  function materialize(reserved?: ReadonlySet<string>): Shape["create"] {
+    if (!locate) {
+      return reserved ? (doc) => create(doc, reserved) : create;
+    }
+    const templates = new WeakMap<Document, Element>();
+    return (doc) => {
       let template = templates.get(doc);
       if (!template) {
-        template = create(doc).root;
+        template = create(doc, reserved).root;
         templates.set(doc, template);
       }
       const root = template.cloneNode(true) as Element;
       return { root, nodes: locate(root) };
-    } : create,
+    };
+  }
+  const shape: Shape = {
+    create: materialize(),
     describe: sharedSlots.size ? (values) => {
       // Shape changes can adopt a block as JSX. Materialize regular callbacks only on this path.
       const generic = values.slice();
@@ -203,15 +254,64 @@ export function defineBlock(
       }
       return describe(generic);
     } : describe,
+    locateAdopted,
+    bindAdopted: sharedSlots.size ? (record, events) => {
+      for (const [index, invoke] of sharedSlots) {
+        const node = record.nodes[nodeIndices[index]];
+        events.set(node, names[index]!.slice(2), null);
+        events.addShared(node, names[index]!.slice(2), { invoke, values: record.values, index });
+      }
+    } : void 0,
     inert: !!locate,
     eventSlots,
     childSlots: dynamicChildren,
     width: names.length,
     apply: bind(writers),
   };
+  if (attributeNames?.length) {
+    let policyKey = "";
+    let policyShape = shape;
+    shape.specialize = (reserved) => {
+      const excluded = attributeNames.filter(name => reserved.has(name));
+      const key = excluded.join("\0");
+      if (key === policyKey) {
+        return policyShape;
+      }
+      const blocked = new Set(excluded);
+      const noop = () => {};
+      const scoped = {
+        ...shape,
+        specialize: void 0,
+        create: materialize(blocked),
+        apply: bind(writers.map((writer, index) => {
+          const name = names[index];
+          return name !== null && blocked.has(attributeName(name)) ? noop : writer;
+        })),
+        eventSlots: eventSlots.filter(slot => !blocked.has(`on${slot.type}`)),
+        bindAdopted: sharedSlots.size ? (record: BlockRecord, events: Events) => {
+          for (const [index, invoke] of sharedSlots) {
+            const name = names[index]!;
+            if (!blocked.has(name)) {
+              const node = record.nodes[nodeIndices[index]];
+              const type = name.slice(2);
+              events.set(node, type, null);
+              events.addShared(node, type, { invoke, values: record.values, index });
+            }
+          }
+        } : void 0,
+      };
+      policyKey = key;
+      policyShape = scoped;
+      return scoped;
+    };
+  }
+  return shape;
 }
 
 export function block(type: string, shape: Shape, values: unknown[], key: Key): BlockView {
+  if (extraReserved && shape.specialize) {
+    shape = specializedShape(shape, extraReserved);
+  }
   return { type, key, shape, values, props: {} };
 }
 
@@ -225,11 +325,34 @@ export function repeated(type: string, props: Props, fixed: FixedRows): JSX.Elem
 
 function compiledRepeat({ view, collection, render }: { view: JSX.Element; collection: unknown; render: unknown }) {
   const compiled = compiledRepeats.get(view);
-  return compiled && compiled.collection === collection && compiled.render === render ? compiled : null;
+  if (!compiled || compiled.collection !== collection || compiled.render !== render) {
+    return null;
+  }
+  const { fixed } = compiled;
+  if (extraReserved && fixed.shape.specialize) {
+    const shape = specializedShape(fixed.shape, extraReserved);
+    if (shape !== fixed.shape) {
+      return { ...compiled, fixed: { ...fixed, shape } };
+    }
+  }
+  return compiled;
 }
 
 let activeDispatch: Events | null = null;
 let skipAutomaticUpdate = false;
+type AppPhase = "idle" | "render" | "patch" | "commit" | "event" | "unmount";
+type EngineState = { app: Mount; phase: AppPhase; event: Event | null };
+export type AppState = Readonly<EngineState>;
+const engineStates = new WeakMap<Mount, EngineState>();
+let activeEngine: EngineState | null = null;
+type VNodeOwner = Lifecycle & { instance: Instance; events: Events; applied: Props; writes?: Set<string> };
+const vnodeOwners = new WeakMap<VNode, VNodeOwner>();
+const localRepeats = new WeakMap<VNode, JSX.Element>();
+
+export function getAppState(app?: Mount): AppState | null {
+  const state = app === void 0 ? activeEngine : engineStates.get(app);
+  return state ? Object.freeze({ app: state.app, phase: state.phase, event: state.event }) : null;
+}
 
 function callbackPromise(value: object): Promise<unknown> | null {
   try {
@@ -249,15 +372,24 @@ class Events {
     dispatch: EventListener;
   }>();
   afterPatch?: (() => void)[];
+  declare localUpdates?: Set<VNode>;
   private target: Element;
   private update: () => void;
   readonly scheduleUpdate: (timeout?: number) => void;
+  readonly requestLocal: (vnode: VNode) => void;
 
-  constructor({ target, update, scheduleUpdate }: { target: Element; update: () => void; scheduleUpdate: Events["scheduleUpdate"] }) {
+  constructor({ target, update, scheduleUpdate, state, requestLocal }: {
+    target: Element; update: () => void; scheduleUpdate: Events["scheduleUpdate"]; state: EngineState;
+    requestLocal: Events["requestLocal"];
+  }) {
     this.target = target;
     this.update = update;
     this.scheduleUpdate = scheduleUpdate;
+    this.state = state;
+    this.requestLocal = requestLocal;
   }
+
+  readonly state: EngineState;
 
   // Compiled shared slots register only on their own newly created node.
   addShared(node: Element, type: string, callback: BoundHandler, bulk?: BulkRows) {
@@ -317,8 +449,13 @@ class Events {
       let settlements: Promise<unknown>[] | null = null;
       const parent = activeDispatch;
       const parentSkipped = skipAutomaticUpdate;
+      const outerEngine = activeEngine;
+      const { phase, event: outerEvent } = this.state;
       activeDispatch = this;
       skipAutomaticUpdate = false;
+      activeEngine = this.state;
+      this.state.phase = "event";
+      this.state.event = event;
       try {
         for (const item of event.composedPath()) {
           if (item === this.target) {
@@ -348,6 +485,9 @@ class Events {
         const skipped = skipAutomaticUpdate;
         activeDispatch = parent;
         skipAutomaticUpdate = parentSkipped;
+        this.state.phase = phase;
+        this.state.event = outerEvent;
+        activeEngine = outerEngine;
         if (settlements) {
           for (const promise of settlements) {
             void promise.then(
@@ -412,6 +552,9 @@ const booleanAttrs = new Set([
 ]);
 
 function writeProp(node: Element, name: string, value: unknown, previous: unknown, events: Events) {
+  if (extraReserved?.has(attributeName(name))) {
+    return;
+  }
   if (/^on/i.test(name)) {
     // Keep event-like names out of HTML's case-insensitive attribute writer.
     if (previous !== value && name === name.toLowerCase()) {
@@ -430,6 +573,53 @@ function writeAttribute(node: Element, attr: string, isBoolean: boolean, value: 
   } else if (node.getAttribute(attr) !== normalized) {
     node.setAttribute(attr, normalized);
   }
+}
+
+export function setAttribute(name: string, value: unknown, vnode: VNode): void {
+  const owner = vnodeOwners.get(vnode);
+  const state = owner?.events.state;
+  if (!owner || owner.instance.first !== vnode.dom ||
+      !state || engineStates.get(state.app) !== state || state.phase === "unmount" ||
+      (activeEngine && activeEngine !== state)) {
+    throw new TypeError("Axiu needs a live VNode from the current mount");
+  }
+  if (typeof name !== "string" || !name || /[\s\0"'<>/=]/u.test(name)) {
+    throw new TypeError("Axiu cannot write this attribute name");
+  }
+  const attr = attributeName(name);
+  if (reservedProps.has(attr) || /^(?:srcdoc|innerhtml|outerhtml|__proto__)$/u.test(attr) || registeredDirectives.has(attr)) {
+    throw new TypeError("Axiu cannot write this attribute name");
+  }
+  const { instance, events, applied } = owner;
+  if (attr.startsWith("on")) {
+    if (name !== attr || attr.length === 2 || (value != null && typeof value !== "function")) {
+      throw new TypeError("Axiu needs a delegated handler or null");
+    }
+    events.set(vnode.dom, name.slice(2), typeof value === "function" ? value as Callback : null);
+  } else {
+    writeProp(vnode.dom, name, value, applied[name], events);
+  }
+  vnode.props[name] = applied[name] = value;
+  if (instance.props !== applied) {
+    (owner.writes ??= new Set()).add(name);
+  }
+  if (name.startsWith("ax-")) {
+    if (value == null) {
+      instance.directiveAttrs?.delete(name);
+    } else {
+      (instance.directiveAttrs ??= new Set()).add(name);
+    }
+  }
+}
+
+export function updateVnode(vnode: VNode): void {
+  const owner = vnodeOwners.get(vnode);
+  const state = owner?.events.state;
+  if (!owner || owner.instance.first !== vnode.dom || !state || engineStates.get(state.app) !== state ||
+      state.phase === "unmount" || (activeEngine && activeEngine !== state)) {
+    throw new TypeError("Axiu needs a live VNode from the current mount");
+  }
+  owner.events.requestLocal(vnode);
 }
 
 function applyClassBinding({ node, value }: { node: Element; value: unknown }): Cleanup | void {
@@ -551,13 +741,21 @@ function renderComponent({ owner, component, props, fresh }: {
   }
   const outer = renderingComponent;
   const outerFresh = creatingComponent;
+  const engine = activeEngine;
+  const outerPhase = engine?.phase;
   renderingComponent = owner;
   creatingComponent = fresh;
+  if (engine) {
+    engine.phase = "render";
+  }
   try {
     return component(props);
   } finally {
     renderingComponent = outer;
     creatingComponent = outerFresh;
+    if (engine) {
+      engine.phase = outerPhase!;
+    }
   }
 }
 
@@ -623,6 +821,9 @@ function bindRef({ instance, value, vnode }: { instance: Instance; value: Ref; v
 }
 
 function releaseInstance(instance: Instance, events: Events, removals: (() => void)[] | null = null) {
+  if (instance.lifecycle) {
+    vnodeOwners.delete(instance.lifecycle.vnode);
+  }
   instance.region?.bulk?.observer.disconnect();
   if (instance.children) {
     for (const child of instance.children.order) {
@@ -728,7 +929,97 @@ function reconcile(parent: Parent, end: ChildNode | null, scope: Scope, value: V
   reconcileEntries(parent, end, scope, entries, events, keyed);
 }
 
-function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, input: (JSX.Element | string)[] | FixedEntries, events: Events, keyed: boolean) {
+function hydrateDomToVnode(parent: Parent): DomCursor {
+  // Capture one level at a time. An incompatible subtree is retired without traversing it.
+  return { nodes: Array.from(parent.childNodes), index: 0 };
+}
+
+function hydrateEntry({ parent, end, cursor, view, events }: {
+  parent: Parent; end: ChildNode | null; cursor: DomCursor; view: JSX.Element | string; events: Events;
+}): Instance {
+  if (typeof view !== "string" && (view.type === Fragment || typeof view.type === "function")) {
+    const doc = parent.ownerDocument;
+    const first = doc.createComment("");
+    const last = doc.createComment("");
+    const children = newScope();
+    const instance: Instance = { type: view.type, key: view.key, first, last, children };
+    const value = typeof view.type === "function"
+      ? renderComponent({ owner: instance, component: view.type, props: view.props, fresh: true })
+      : view.props.children as View;
+    const anchor = cursor.nodes[cursor.index] ?? end;
+    parent.insertBefore(first, anchor);
+    reconcileHydratedRange({ parent, end, scope: children, cursor, value, events });
+    parent.insertBefore(last, cursor.nodes[cursor.index] ?? end);
+    if (instance.componentHooks) {
+      commitComponent({ hooks: instance.componentHooks, events, fresh: true });
+    }
+    return instance;
+  }
+
+  const old = cursor.nodes[cursor.index];
+  let instance: Instance | null = null;
+  if (old) {
+    cursor.index++;
+    if (typeof view === "string") {
+      if (old.nodeType === 3) {
+        instance = { type: null, first: old, last: old };
+      }
+    } else if (typeof view.type === "string" && old.nodeType === 1) {
+      const node = old as Element;
+      const svg = view.type === "svg" || inheritsSvg(parent);
+      if (node.localName === (svg ? view.type : view.type.toLowerCase()) &&
+          node.namespaceURI === (svg ? svgNS : "http://www.w3.org/1999/xhtml")) {
+        const children = newScope();
+        if (node.firstChild) {
+          children.hydration = hydrateDomToVnode(node);
+        }
+        const capturedAttrs: Record<string, string> = Object.create(null);
+        for (const attr of node.attributes) {
+          capturedAttrs[attr.name] = attr.value;
+        }
+        instance = { type: view.type, key: view.key, first: node, last: node, children, capturedAttrs };
+      }
+    }
+  }
+  let patched: Instance;
+  if (instance?.capturedAttrs && typeof view !== "string" && "shape" in view) {
+    const { shape, values } = view as BlockView;
+    const generic = shape.describe(values);
+    generic.key = view.key;
+    const adopted = patch(parent, end, instance, generic, events);
+    const root = adopted.first as Element;
+    if (shape.locateAdopted) {
+      const nodes = shape.locateAdopted(root);
+      if (shape.childSlots.length) {
+        transferAdoptedChildren({ instance: adopted, slots: new Set(shape.childSlots.map(index => nodes[index])) });
+      }
+      const block = { shape, nodes, values };
+      shape.bindAdopted?.(block, events);
+      patched = { type: view.type, key: view.key, first: root, last: root, block };
+    } else {
+      patched = adopted;
+    }
+  } else {
+    patched = patch(parent, end, instance, view, events);
+  }
+  if (patched.first.parentNode !== parent) {
+    parent.insertBefore(patched.first, old?.parentNode === parent ? old : cursor.nodes[cursor.index] ?? end);
+  }
+  if (!instance) {
+    old?.remove();
+  }
+  return patched;
+}
+
+function reconcileHydratedRange({ parent, end, scope, cursor, value, events }: {
+  parent: Parent; end: ChildNode | null; scope: Scope; cursor: DomCursor; value: View; events: Events;
+}) {
+  const entries: (JSX.Element | string)[] = [];
+  viewEntries(value, entries);
+  reconcileEntries(parent, end, scope, entries, events, false, cursor);
+}
+
+function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, input: (JSX.Element | string)[] | FixedEntries, events: Events, keyed: boolean, sharedCursor?: DomCursor) {
   const old = scope.order;
   const entries = Array.isArray(input) ? input : null;
   const fixed = entries ? null : input as FixedEntries;
@@ -736,7 +1027,7 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
   const width = fixed ? fixed.width : 0;
   const stride = width + 1;
   // Equal keys in equal positions already have a validated index. Still apply every binding.
-  if (keyed && entries && count === old.length && entries.every((entry, i) =>
+  if (keyed && entries && count !== 0 && count === old.length && entries.every((entry, i) =>
     typeof entry !== "string" && "shape" in entry && entry.key != null && entry.key === old[i].key &&
       (entry as BlockView).shape === old[i].block?.shape && entry.type === old[i].type)) {
     for (let i = 0; i < entries.length; i++) {
@@ -760,6 +1051,32 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
       throw new TypeError("Invalid or duplicate JSX key in the same scope");
     }
     keys.set(key, null);
+  }
+  const cursor = sharedCursor ?? scope.hydration;
+  if (cursor) {
+    for (let i = 0, offset = 0; i < count; i++, offset += stride) {
+      let entry: JSX.Element | string;
+      if (fixed) {
+        const key = fixed.values[offset + width] as Key;
+        entry = { type: fixed.type, props: {}, key, shape: fixed.shape, values: fixed.values.slice(offset, offset + width) } as BlockView;
+      } else {
+        entry = entries![i];
+      }
+      const instance = hydrateEntry({ parent, end, cursor, view: entry, events });
+      instance.position = i;
+      scope.order.push(instance);
+      if (instance.key != null) {
+        keys.set(instance.key, instance);
+      }
+    }
+    scope.keys = keys as Map<Key, Instance>;
+    if (!sharedCursor) {
+      for (let i = cursor.index; i < cursor.nodes.length; i++) {
+        cursor.nodes[i].remove();
+      }
+      delete scope.hydration;
+    }
+    return;
   }
   const next: Instance[] = [];
   const positions: number[] = [];
@@ -991,7 +1308,7 @@ function reconcileFixed({ parent, region, collection, fixed, events }: {
     return;
   }
 
-  if (aligned && !shift && count === order.length) {
+  if (aligned && !shift && count === order.length && (count !== 0 || !scope.hydration)) {
     const apply = shape.apply;
     for (let i = 0, start = 0; i < count; i++, start += stride) {
       apply(order[i].block!, snapshot, start, events);
@@ -1046,6 +1363,22 @@ function adopt(node: ChildNode, view: JSX.Element | string): Instance {
     }
   }
   return { type: view.type, key: view.key, first: node, last: node, children, props: view.props };
+}
+
+function transferAdoptedChildren({ instance, slots }: { instance: Instance; slots: Set<Element> }) {
+  const node = instance.first as Element;
+  const scope = instance.children!;
+  if (slots.has(node)) {
+    if (scope.order.length > 1 || (scope.order.length === 1 && scope.order[0].type !== null)) {
+      childSlots.set(node, scope);
+    }
+    return;
+  }
+  for (const child of scope.order) {
+    if (child.children) {
+      transferAdoptedChildren({ instance: child, slots });
+    }
+  }
 }
 
 function patchBlock(parent: Parent, end: ChildNode | null, instance: Instance | null, type: string, key: Key, shape: Shape,
@@ -1125,13 +1458,28 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
   }
   const node = instance.first as Element;
   const previous = instance.props;
+  const captured = instance.capturedAttrs;
+  if (captured) {
+    delete instance.capturedAttrs;
+    for (const name in captured) {
+      if (extraReserved?.has(attributeName(name))) {
+        continue;
+      }
+      if (internalProps.has(name) || name.startsWith("on") || !Object.hasOwn(props, name)) {
+        node.removeAttribute(name);
+        delete captured[name];
+      }
+    }
+  }
   if (previous && Object.hasOwn(previous, "ax-keep") && Object.hasOwn(props, "ax-keep") &&
       Object.is(previous["ax-keep"], props["ax-keep"])) {
     return instance;
   }
-  if (instance.lifecycle) {
+  const previousLifecycle = instance.lifecycle;
+  if (previousLifecycle) {
     // Consume cleanup now, but keep the applied remove hook in case ax-if retires this node.
-    cleanupLifecycle(instance.lifecycle);
+    cleanupLifecycle(previousLifecycle);
+    vnodeOwners.delete(previousLifecycle.vnode);
   }
   if (instance.showReset && !Object.hasOwn(props, "ax-show")) {
     instance.showReset();
@@ -1167,7 +1515,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
   let applied = props;
   let vnode: VNode | null = null;
   let commit: (() => void | Cleanup) | null = null;
-  let lifecycle: Lifecycle | null = null;
+  let lifecycle: VNodeOwner | null = null;
   let ref = Object.hasOwn(props, "ax-ref") ? instance.ref?.value : void 0;
   let ownChildren = false;
   const names = Object.keys(props);
@@ -1177,15 +1525,20 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
       continue;
     }
     const prefixed = name.startsWith("ax-");
-    const custom = prefixed ? directives.get(name) : null;
+    const custom = prefixed ? registeredDirectives.get(name) : null;
     const hook = lifecycleProps.has(name);
     const builtIn = prefixed && builtInProps.has(name);
     const value = (vnode?.props ?? props)[name];
-    if (vnode) {
-      applied[name] = value;
-    }
     if (!custom && !hook && !builtIn) {
-      writeProp(node, name, value, previous?.[name], events);
+      let prior = (previous ?? captured)?.[name];
+      if (vnode) {
+        // A setter call earlier in this patch may have replaced the delegated handler.
+        if (lifecycle?.writes?.has(name)) {
+          prior = applied[name];
+        }
+        applied[name] = value;
+      }
+      writeProp(node, name, value, prior, events);
       if (instance.showReset && name.toLowerCase() === "style") {
         delete instance.showReset;
       } else if (instance.classReset && (name === "className" || name.toLowerCase() === "class")) {
@@ -1200,6 +1553,9 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
       }
       continue;
     }
+    if (vnode) {
+      applied[name] = value;
+    }
     if (hook && typeof value !== "function") {
       continue;
     }
@@ -1207,14 +1563,20 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
       const children = props.children as View | RepeatChild;
       vnode = { type, key, dom: node, props: { ...props }, children: Array.isArray(children) ? [...children] : children == null ? [] : [children] };
       applied = { ...props };
+      // Reuse the lifecycle record so an ordinary patch needs no separate revocation check.
+      const owner = { vnode, instance, events, applied };
+      lifecycle = instance.lifecycle = owner;
+      vnodeOwners.set(vnode, owner);
     }
     if (builtIn) {
       switch (name) {
         case "ax-if": {
           if (!value) {
+            vnodeOwners.delete(vnode);
             // Keep the keyed or positional slot, never the old element or its resources.
             const marker = omitted?.first ?? doc.createComment("");
             if (mountedInstance) {
+              instance.lifecycle = previousLifecycle;
               node.before(marker);
               removeInstance(instance, events);
             } else {
@@ -1284,10 +1646,11 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
         node.removeAttribute(name);
       }
       if (custom(value, vnode, previous) === false) {
+        const writes = lifecycle?.writes;
         // Future updates must compare against effects that actually reached the DOM.
         for (let j = i + 1; j < names.length; j++) {
           const skipped = names[j];
-          if (internalProps.has(skipped)) {
+          if (internalProps.has(skipped) || writes?.has(skipped)) {
             continue;
           }
           if (!lifecycleProps.has(skipped) && previous && Object.hasOwn(previous, skipped)) {
@@ -1299,7 +1662,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
         break;
       }
     } else if (name === "ax-cleanup" || name === "ax-remove") {
-      (lifecycle ??= { vnode })[name === "ax-cleanup" ? "cleanup" : "remove"] = value as (vnode: VNode) => void;
+      lifecycle![name === "ax-cleanup" ? "cleanup" : "remove"] = value as (vnode: VNode) => void;
     } else if (name === (previous ? "ax-update" : "ax-create")) {
       const callback = value as (vnode: VNode, oldProps?: Props) => void | Cleanup;
       const current = vnode;
@@ -1325,19 +1688,15 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
     }
     if (vnode) {
       applied["ax-for"] = collection;
+      if (compiledRepeats.has(view)) {
+        localRepeats.set(vnode, view);
+      }
     }
     const region = (instance.region ??= { scope: instance.children! });
     if (fixed) {
       reconcileFixed({ parent: node, region, collection, fixed, events });
     } else {
-      region.bulk?.observer.disconnect();
-      region.bulk = undefined;
-      region.snapshot = undefined;
-      const rows: View[] = [];
-      for (let index = 0; index < collection.length; index++) {
-        rows.push((render as RepeatChild)(collection[index], index));
-      }
-      reconcile(node, null, region.scope, rows, events, true);
+      reconcileRenderedRows(node, region, collection, render as RepeatChild, events);
     }
   } else {
     if (instance.region) {
@@ -1366,6 +1725,39 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
   return instance;
 }
 
+function reconcileRenderedRows(node: Element, region: Region, collection: unknown[], render: RepeatChild, events: Events) {
+  region.bulk?.observer.disconnect();
+  region.bulk = void 0;
+  region.snapshot = void 0;
+  const rows: View[] = [];
+  for (let index = 0; index < collection.length; index++) {
+    rows.push(render(collection[index], index));
+  }
+  reconcile(node, null, region.scope, rows, events, true);
+}
+
+function reconcileLocal(vnode: VNode, owner: VNodeOwner) {
+  const { instance, events } = owner;
+  const { region } = instance;
+  if (!region) {
+    reconcile(vnode.dom, null, instance.children!, vnode.children as View, events);
+    return;
+  }
+  const collection = vnode.props["ax-for"];
+  const render = vnode.children[0];
+  const view = localRepeats.get(vnode);
+  const fixed = view && compiledRepeat({ view, collection, render })?.fixed;
+  if (!Array.isArray(collection) || (!fixed && typeof render !== "function")) {
+    throw new TypeError("ax-for needs an array and a function child");
+  }
+  owner.applied["ax-for"] = collection;
+  if (fixed) {
+    reconcileFixed({ parent: vnode.dom, region, collection, fixed, events });
+  } else {
+    reconcileRenderedRows(vnode.dom, region, collection, render as RepeatChild, events);
+  }
+}
+
 function detachRootNodes(instance: Instance) {
   if (instance.first !== instance.last) {
     // A component or fragment range may also contain foreign children of the mount target.
@@ -1384,21 +1776,47 @@ export type Mount = {
   debouncedUpdate(timeout?: number): void;
 };
 
-export function mount(destination: Element | string, App: Component): Mount {
+export function mount(destination: Element | string, entry: Component | View): Mount {
   const target = typeof destination === "string" ? document.querySelector(destination) : destination;
-  if (!target || target.nodeType !== 1 || mounted.has(target)) {
+  // The native getter recognizes Elements from other documents without trusting a nodeType property.
+  if (target == null || (typeof destination !== "string" &&
+    Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")!.get!.call(target) !== 1) || mounted.has(target)) {
     throw new TypeError("Axiu needs an unused element as mount target");
   }
+  let root: { type: Component; props: Props | null; key?: Key };
+  if (typeof entry === "function") {
+    root = { type: entry, props: null };
+  } else if (entry !== null && typeof entry === "object" && "type" in entry && typeof entry.type === "function") {
+    if (!("props" in entry) || entry.props === null || typeof entry.props !== "object" || Array.isArray(entry.props)) {
+      throw new TypeError("Axiu needs valid component props");
+    }
+    root = entry as JSX.Element & { type: Component };
+  } else {
+    root = { type: () => entry, props: null };
+  }
+  const render = root.type;
+  const component = root.props === null ? render : () => render(root.props!);
+  return mountComponent({ target, component });
+}
+
+function mountComponent({ target, component }: { target: Element; component: Component }): Mount {
   const scope: Scope & HookOwner = newScope();
+  if (target.firstChild) {
+    scope.hydration = hydrateDomToVnode(target);
+  }
   let active = true;
   let fresh = true;
   let rendering = false;
   let pending = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const finishUnmount = () => {
-    events.dispose();
+    const outerEngine = activeEngine;
+    const outerPhase = state.phase;
+    activeEngine = state;
+    state.phase = "unmount";
     let removals: (() => void)[] | null = null;
     try {
+      events.dispose();
       try {
         for (const instance of scope.order) {
           removals = releaseInstance(instance, events, removals);
@@ -1421,6 +1839,9 @@ export function mount(destination: Element | string, App: Component): Mount {
       }
     } finally {
       mounted.delete(target);
+      engineStates.delete(app);
+      state.phase = outerPhase;
+      activeEngine = outerEngine;
     }
   };
   const unmount = () => {
@@ -1437,6 +1858,32 @@ export function mount(destination: Element | string, App: Component): Mount {
       finishUnmount();
     }
   };
+  const drainLocal = (queue: Set<VNode>) => {
+    for (const vnode of queue) {
+      // Coalesce pending requests only. A callback can enqueue a new pass after this one starts.
+      queue.delete(vnode);
+      const owner = vnodeOwners.get(vnode);
+      if (!owner || owner.events !== events || owner.instance.first !== vnode.dom) {
+        continue;
+      }
+      state.phase = "patch";
+      reconcileLocal(vnode, owner);
+      const callbacks = events.afterPatch;
+      if (active && callbacks) {
+        state.phase = "commit";
+        delete events.afterPatch;
+        for (const callback of callbacks) {
+          callback();
+          if (!active) {
+            break;
+          }
+        }
+      }
+      if (pending || !active) {
+        break;
+      }
+    }
+  };
   const update = () => {
     if (!active) {
       return;
@@ -1446,10 +1893,14 @@ export function mount(destination: Element | string, App: Component): Mount {
       return;
     }
     rendering = true;
+    const outerEngine = activeEngine;
+    const outerPhase = state.phase;
+    activeEngine = state;
     try {
       do {
         pending = false;
-        const view = renderComponent({ owner: scope, component: App, props: {}, fresh });
+        state.phase = "patch";
+        const view = renderComponent({ owner: scope, component, props: {}, fresh });
         reconcile(target, null, scope, view, events);
         if (scope.componentHooks) {
           commitComponent({ hooks: scope.componentHooks, events, fresh });
@@ -1457,6 +1908,7 @@ export function mount(destination: Element | string, App: Component): Mount {
         fresh = false;
         const callbacks = events.afterPatch;
         if (active && callbacks) {
+          state.phase = "commit";
           delete events.afterPatch;
           for (const callback of callbacks) {
             callback();
@@ -1465,14 +1917,55 @@ export function mount(destination: Element | string, App: Component): Mount {
             }
           }
         }
+        if (events.localUpdates && active && !pending) {
+          drainLocal(events.localUpdates);
+        }
       } while (pending);
     } finally {
       delete events.afterPatch;
+      if (events.localUpdates) {
+        delete events.localUpdates;
+      }
       rendering = false;
+      state.phase = outerPhase;
+      activeEngine = outerEngine;
       // Finish after reconciliation publishes the scope and the active commit stores its disposer.
       if (!active) {
         finishUnmount();
       }
+    }
+  };
+  const requestLocal = (vnode: VNode) => {
+    if (!active) {
+      return;
+    }
+    (events.localUpdates ??= new Set()).add(vnode);
+    if (rendering) {
+      return;
+    }
+    const outerEngine = activeEngine;
+    const outerPhase = state.phase;
+    activeEngine = state;
+    rendering = true;
+    let completed = false;
+    try {
+      drainLocal(events.localUpdates);
+      completed = true;
+    } finally {
+      delete events.afterPatch;
+      if (!completed || !pending) {
+        delete events.localUpdates;
+        pending = false;
+      }
+      rendering = false;
+      state.phase = outerPhase;
+      activeEngine = outerEngine;
+      if (!active) {
+        finishUnmount();
+      }
+    }
+    if (pending) {
+      update();
     }
   };
   const scheduleUpdate = (timeout = 42) => {
@@ -1487,17 +1980,7 @@ export function mount(destination: Element | string, App: Component): Mount {
       update();
     }, timeout);
   };
-  const events = new Events({ target, update, scheduleUpdate });
-  mounted.add(target);
-  try {
-    update();
-  } catch (error) {
-    active = false;
-    events.dispose();
-    mounted.delete(target);
-    throw error;
-  }
-  return {
+  const app: Mount = {
     update,
     unmount,
     preventUpdate() {
@@ -1518,4 +2001,18 @@ export function mount(destination: Element | string, App: Component): Mount {
       scheduleUpdate(timeout);
     },
   };
+  const state: EngineState = { app, phase: "idle", event: null };
+  const events = new Events({ target, update, scheduleUpdate, state, requestLocal });
+  mounted.add(target);
+  engineStates.set(app, state);
+  try {
+    update();
+  } catch (error) {
+    active = false;
+    events.dispose();
+    mounted.delete(target);
+    engineStates.delete(app);
+    throw error;
+  }
+  return app;
 }

@@ -466,7 +466,6 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
       const { mountPanels } = await import(moduleURL);
       const host = document.querySelector("#host");
       const foreign = document.createElement("button");
-      host.append(foreign);
       let foreignClicks = 0;
       host.addEventListener("click", (event) => {
         if (event.target === foreign) {
@@ -474,6 +473,8 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
         }
       });
       const { app, state } = mountPanels({ target: host });
+      // Children added after the initial reconciliation remain foreign to Axiu.
+      host.prepend(foreign);
       const oldRoot = host.querySelector("main");
       const oldRow = oldRoot.querySelector('[data-panel="2"]');
       const siblingHost = document.createElement("div");
@@ -490,10 +491,12 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
       state.notice = "Retired edit";
       app.update();
       const foreignNodesRetained = host.childNodes.length === 2 && host.firstChild === foreign && host.lastChild === tail;
+      foreign.click();
 
       const fresh = mountPanels({ target: "#host" });
       const freshRoot = host.querySelector("main");
       const freshRow = freshRoot.querySelector('[data-panel="2"]');
+      const remountReconciled = !foreign.isConnected && !tail.isConnected;
       app.unmount();
       app.update();
 
@@ -502,10 +505,9 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
       oldRow.click();
       oldRow.remove();
       freshRow.click();
-      foreign.click();
       siblingHost.querySelector("#other-action").click();
       return {
-        oldHandlerWasActive, ownedNodesRemoved, foreignNodesRetained, foreignClicks,
+        oldHandlerWasActive, ownedNodesRemoved, foreignNodesRetained, foreignClicks, remountReconciled,
         oldHandlerRetired: state.active === 0,
         freshRootRetained: freshRoot !== oldRoot && freshRoot.parentNode === host && host.querySelectorAll("main").length === 1,
         freshRowWorks: freshRow !== oldRow && fresh.state.active === 2 && freshRow.getAttribute("aria-pressed") === "true",
@@ -513,7 +515,7 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
       };
     },
     expected: {
-      oldHandlerWasActive: true, ownedNodesRemoved: true, foreignNodesRetained: true, foreignClicks: 1,
+      oldHandlerWasActive: true, ownedNodesRemoved: true, foreignNodesRetained: true, foreignClicks: 1, remountReconciled: true,
       oldHandlerRetired: true, freshRootRetained: true, freshRowWorks: true, siblingStillUpdates: true,
     },
   });
@@ -1836,6 +1838,626 @@ test("Axiu function hooks: async onCreate publishes the failure state after reje
       return { pending, settled: output.textContent };
     },
     expected: { pending: "Loading", settled: "Failed" },
+  });
+});
+
+test("Axiu mount input: rejects invalid views without taking over the target", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { element, mount } } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const original = document.createElement("p");
+      original.textContent = "Existing";
+      host.append(original);
+      const invalid = [["DOM node", document.createElement("span")], ["plain object", { title: "Not a view" }]];
+      const refused = invalid.map(([label, input]) => {
+        let rejected = false;
+        try {
+          mount(host, input);
+        } catch (error) {
+          rejected = error instanceof TypeError;
+        }
+        return [label, rejected, host.firstElementChild === original && host.childElementCount === 1 && original.textContent === "Existing"];
+      });
+      const app = mount(host, () => element("p", { children: "Valid" }));
+      let duplicate = false;
+      try {
+        mount("#host", () => element("output", { children: "Second" }));
+      } catch (error) {
+        duplicate = error instanceof TypeError;
+      }
+      const unavailable = ["#missing", original.firstChild, { nodeType: 1 }].map(target => {
+        try {
+          mount(target, () => null);
+          return false;
+        } catch (error) {
+          return error instanceof TypeError;
+        }
+      });
+      return { refused, duplicate, unavailable, retainedApp: host.textContent.includes("Valid") && !host.querySelector("output") };
+    },
+    expected: { refused: [["DOM node", true, true], ["plain object", true, true]], duplicate: true, unavailable: [true, true, true], retainedApp: true },
+  });
+});
+
+test("Axiu mount input: renders direct views and retains a component descriptor's props on update", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { element, mount }, mountInputFragment } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const outputs = [];
+      for (const view of [0, null, element("output", { children: "Native" }), mountInputFragment(), ["List ", 0]]) {
+        const app = mount("#host", view);
+        outputs.push(host.textContent);
+        app.unmount();
+      }
+      let value = "Draft";
+      const Entry = ({ label }) => element("output", { children: `${label}: ${value}` });
+      const descriptor = element(Entry, { label: "Note" }, "note");
+      const app = mount(host, descriptor);
+      const output = host.querySelector("output");
+      const initial = output?.textContent;
+      value = "Published";
+      app.update();
+      return { outputs, initial, updated: output?.textContent, retained: output === host.querySelector("output") };
+    },
+    expected: { outputs: ["0", "", "Native", "Fragment 0", "List 0"], initial: "Note: Draft", updated: "Note: Published", retained: true },
+  });
+});
+
+test("Axiu adoption: reconciles existing DOM by position with new lifecycle and client keys", async () => {
+  const markup = html.replace('<div id="host"></div>',
+    '<div id="host" data-owner="page"><section class="server" data-extra="retire"><button>Server</button><ul><li>Old north</li><li>Old south</li><li>Extra</li></ul><aside>Wrong tag</aside></section><footer>Extra root</footer></div>');
+  await checkBoth({
+    variants: bundles.map(([variant, bundle]) => [variant, bundle, markup]),
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime, mountAdoptionPanel } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const outside = document.querySelector("#outside");
+      const section = host.querySelector("section");
+      const button = section.querySelector("button");
+      const text = button.firstChild;
+      const [north, south, extra] = section.querySelectorAll("li");
+      const wrong = section.querySelector("aside");
+      const footer = host.querySelector("footer");
+      let nativeClicks = 0;
+      button.addEventListener("click", () => { nativeClicks++; });
+      const initialProps = [];
+      const { app, state, ref, lifecycle } = mountAdoptionPanel({
+        target: host, hooks: capabilityRuntime,
+        inspect: (_vnode, oldProps) => initialProps.push(oldProps === void 0),
+      });
+      const initial = {
+        boundary: document.querySelector("#host") === host && host.dataset.owner === "page" && document.querySelector("#outside") === outside,
+        reused: host.querySelector("section") === section && section.querySelector("button") === button && button.firstChild === text,
+        cleaned: !extra.isConnected && !wrong.isConnected && !footer.isConnected && !section.hasAttribute("data-extra"),
+        class: section.className, button: button.textContent, output: section.querySelector("output")?.textContent,
+        created: section.querySelector("small")?.textContent,
+        rows: [north.textContent, south.textContent], ref: ref.current === section,
+        lifecycle: lifecycle.splice(0).sort(), directiveWasFresh: initialProps[0] === true,
+      };
+      button.click();
+      const click = [nativeClicks, state.clicks, section.querySelector("output")?.textContent];
+      state.rows.reverse();
+      app.update();
+      const [first, second] = section.querySelectorAll("li");
+      return { initial, click, moved: first === south && second === north, createdAgain: lifecycle.some(entry => entry.includes("create")) };
+    },
+    expected: {
+      initial: { boundary: true, reused: true, cleaned: true, class: "client", button: "Client", output: "0", created: "Ready",
+        rows: ["North", "South"], ref: true, lifecycle: ["component create:Client", "element create:Client"], directiveWasFresh: true },
+      click: [1, 1, "1"], moved: true, createdAgain: false,
+    },
+  });
+});
+
+test("Axiu adoption: dispatches client row callbacks with the current declaration after a keyed move", async () => {
+  const markup = html.replace('<div id="host"></div>',
+    '<div id="host"><section><ul><li><button>Old one</button></li><li><button>Old two</button></li></ul><output></output></section></div>');
+  await checkBoth({
+    variants: bundles.map(([variant, bundle]) => [variant, bundle, markup]),
+    scenario: async (moduleURL) => {
+      const { mountAdoptRows } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const [one, two] = host.querySelectorAll("button");
+      const text = one.firstChild;
+      const { app, state } = mountAdoptRows(host);
+      one.click();
+      const first = host.querySelector("output")?.textContent;
+      state.rows = [state.rows[1], { id: 1, label: "Replaced" }];
+      app.update();
+      one.click();
+      const [left, right] = host.querySelectorAll("button");
+      return { first, final: host.querySelector("output")?.textContent, moved: left === two && right === one, text: one.firstChild === text && text.nodeValue === "Replaced" };
+    },
+    expected: { first: "One", final: "Replaced", moved: true, text: true },
+  });
+});
+
+test("Axiu jsxDEV: renders the same fragment and retains keyed children in development and production JSX", async () => {
+  const variants = [];
+  const source = join(packageRoot, "tests", "jsx-dev-consumer.tsx");
+  for (const [label, jsxDev] of [["jsx", false], ["jsxDEV", true]]) {
+    const { outputFiles } = await build({
+      absWorkingDir: packageRoot, bundle: true, write: false, format: "esm", jsxDev,
+      minify: true, tsconfig: join(packageRoot, "tsconfig.json"),
+      entryPoints: [source],
+    });
+    if (!jsxDev) {
+      assert.doesNotMatch(outputFiles[0].text, /jsx-dev-consumer\.tsx/, "production must not embed the JSX source filename");
+    }
+    variants.push([label, outputFiles[0].text]);
+  }
+  await checkBoth({
+    variants,
+    scenario: async (moduleURL) => {
+      const { mountList } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const { app, labels } = mountList(host);
+      const [one, two] = host.querySelectorAll("p");
+      labels.reverse();
+      app.update();
+      const [first, second] = host.querySelectorAll("p");
+      return { content: host.textContent, retained: first === two && second === one, keyHidden: !first.hasAttribute("key") };
+    },
+    expected: { content: "0TwoOne", retained: true, keyHidden: true },
+  });
+});
+
+test("Axiu engine state: limits implicit access to synchronous callbacks and retires explicit handles", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountActionPanel, capabilityRuntime: { directive, element, getAppState, mount, onCreate } } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const sibling = document.createElement("div");
+      host.after(sibling);
+      const idle = getAppState() === null;
+      const observations = [];
+      const observe = () => { observations.push(getAppState()); };
+      directive("contract-state", observe);
+      const during = [];
+      const second = mount(sibling, () => {
+        observe();
+        onCreate(observe);
+        return element("output", { "ax-contract-state": true });
+      });
+      const initial = observations.splice(0);
+      const explicit = getAppState(second);
+      let eventView;
+      const first = mountActionPanel({ target: host, action: async () => {
+        eventView = getAppState();
+        during.push(eventView?.app === first.app, getAppState(first.app)?.event === event,
+          getAppState(second)?.phase === "idle");
+        second.update();
+        during.push(getAppState()?.event === event && observations.every(state => state?.app === second && state.event === null));
+        await Promise.resolve();
+        during.push(getAppState() === null, getAppState(first.app) != null);
+      } });
+      const event = new MouseEvent("click", { bubbles: true });
+      host.querySelector("button").dispatchEvent(event);
+      const afterDispatch = getAppState() === null;
+      await Promise.resolve();
+      first.app.unmount();
+      const fresh = mountActionPanel({ target: host, action: () => {} });
+      return { idle, during, afterDispatch, retired: getAppState(first.app) === null,
+        live: getAppState(second) != null && getAppState(fresh.app) != null,
+        initial: initial.map(state => [state?.phase, state?.app === second, state?.event === null]),
+        eventSnapshot: eventView?.phase === "event" && eventView.event === event,
+        couldMutate: Reflect.set(explicit, "phase", "patch"),
+        explicitIdle: explicit?.phase === "idle" && explicit.app === second && explicit.event === null };
+    },
+    expected: { idle: true, during: [true, true, true, true, true, true], afterDispatch: true, retired: true, live: true,
+      initial: [["render", true, true], ["patch", true, true], ["commit", true, true]],
+      eventSnapshot: true, couldMutate: false, explicitIdle: true },
+  });
+});
+
+test("Axiu registries: protect built-ins and route custom registration through directive", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, directives, reservedProps, element, mount } } = await import(moduleURL);
+      const noMutators = [
+        [directives, ["set", "delete", "clear"]], [reservedProps, ["add", "delete", "clear"]],
+      ].map(([registry, methods]) => methods.every(name => typeof registry[name] !== "function"));
+      let replaced = 0;
+      let protectedName = false;
+      try {
+        directive("text", () => { replaced++; });
+      } catch (error) {
+        protectedName = error instanceof TypeError;
+      }
+      const applyHint = (value, { dom }) => { dom.dataset.hint = value; };
+      directive("contract-registry", applyHint);
+      const queried = directives.get("ax-contract-registry") === applyHint &&
+        directives.has("ax-contract-registry") && !directives.has("ax-contract-missing") &&
+        reservedProps.has("ax-text") && reservedProps.has("key") && !reservedProps.has("title");
+      const changedView = Reflect.set(directives, "get", () => null) || Reflect.set(reservedProps, "has", () => false);
+      const host = document.querySelector("#host");
+      mount(host, () => element("output", { "ax-text": 0, "ax-contract-registry": "Registered" }));
+      const output = host.querySelector("output");
+      return { noMutators, protectedName, replaced, queried, changedView, text: output.textContent,
+        registeredEffect: output.dataset.hint, consumed: !output.hasAttribute("ax-contract-registry") };
+    },
+    expected: { noMutators: [true, true], protectedName: true, replaced: 0, queried: true, changedView: false, text: "0", registeredEffect: "Registered", consumed: true },
+  });
+});
+
+test("Axiu reserved props: suppresses ordinary titles at creation and update in specialized rows", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountReservedTitles, capabilityRuntime: { setPropNameReserved, mount, element } } = await import(moduleURL);
+      setPropNameReserved("title");
+      setPropNameReserved("ax-contract-reserved");
+      const host = document.querySelector("#host");
+      const sibling = document.createElement("div");
+      host.after(sibling);
+      mount(sibling, () => element("output", { "ax-contract-reserved": "Reserved", "ax-contract-ordinary": "Ordinary" }));
+      const output = sibling.querySelector("output");
+      const { app, state } = mountReservedTitles(host);
+      const row = host.querySelector('[data-row="2"]');
+      const label = row.querySelector("span");
+      const titles = () => [row.getAttribute("title"), label.getAttribute("title")];
+      const initial = titles();
+      label.title = "Native title";
+      state.rows[0].title = "Edited";
+      state.rows.reverse();
+      state.hint = "Updated hint";
+      app.update();
+      return { initial, after: titles(), retained: host.querySelector("li:last-child") === row && row.querySelector("span") === label,
+        label: label.textContent, hint: label.dataset.hint,
+        reservedMarker: output.hasAttribute("ax-contract-reserved"), ordinaryMarker: output.getAttribute("ax-contract-ordinary") };
+    },
+    expected: { initial: [null, null], after: [null, "Native title"], retained: true,
+      label: "Edited", hint: "Updated hint", reservedMarker: false, ordinaryMarker: "Ordinary" },
+  });
+});
+
+test("Axiu setAttribute: blocks reserved names and non-function event values from a directive", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, setPropNameReserved, setAttribute, element, mount } } = await import(moduleURL);
+      setPropNameReserved("title");
+      setPropNameReserved("ax-contract-locked");
+      directive("contract-attribute-gate", (_value, vnode) => {
+        vnode.dom.setAttribute("title", "Native title");
+        for (const [name, value] of [["title", "Forbidden"], ["ax-contract-locked", "Forbidden"],
+          ["ax-text", "Forbidden"], ["key", "Forbidden"], ["KEY", "Forbidden"], ["onclick", ""], ["innerHTML", "<b>Literal</b>"]]) {
+          try {
+            setAttribute(name, value, vnode);
+          } catch {
+            // The contract requires blocking the write, without specifying a rejection channel.
+          }
+        }
+        setAttribute("aria-label", "Allowed", vnode);
+      });
+      const host = document.querySelector("#host");
+      mount(host, () => element("button", { "ax-contract-attribute-gate": true, children: "Action" }));
+      const button = host.querySelector("button");
+      return { title: button.title, blocked: ["ax-contract-locked", "ax-text", "key", "onclick"].every(name => !button.hasAttribute(name)),
+        label: button.getAttribute("aria-label"), text: button.textContent, renderedMarkup: button.querySelector("b") !== null };
+    },
+    expected: { title: "Native title", blocked: true, label: "Allowed", text: "Action", renderedMarkup: false },
+  });
+});
+
+test("Axiu setAttribute: reconciles imperative attributes and handlers with subsequent declarative values", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, setAttribute, element, mount } } = await import(moduleURL);
+      let first = true;
+      let current;
+      let delegated = 0;
+      directive("contract-write-attribute", (_value, vnode) => { current = vnode; });
+      const host = document.querySelector("#host");
+      const app = mount(host, () => element("button", first ? {
+        "aria-label": "Declared", "ax-contract-write-attribute": true,
+      } : { "ax-contract-write-attribute": true }));
+      const button = host.querySelector("button");
+      setAttribute("aria-label", "Imperative", current);
+      setAttribute("disabled", true, current);
+      const disabled = button.disabled;
+      setAttribute("disabled", false, current);
+      setAttribute("onclick", () => { delegated++; }, current);
+      const written = [button.getAttribute("aria-label"), disabled, button.disabled, button.hasAttribute("onclick")];
+      button.click();
+      const restored = button.getAttribute("aria-label");
+      first = false;
+      app.update();
+      button.click();
+      const acrossPatches = { written, restored, delegated, removed: !button.hasAttribute("aria-label"), retained: host.querySelector("button") === button };
+      app.unmount();
+
+      const calls = [];
+      const declared = () => { handlers.preventUpdate(); calls.push("declared"); };
+      const imperative = () => { handlers.preventUpdate(); calls.push("imperative"); };
+      let patch = false;
+      directive("contract-write-handler", (handler, vnode) => {
+        if (patch) {
+          setAttribute("onclick", handler, vnode);
+        }
+      });
+      directive("contract-restore-handler", (handler, vnode) => {
+        if (patch) {
+          vnode.props.onclick = handler;
+        }
+      });
+      const handlers = mount(host, () => [[imperative, declared], [imperative, null], [null, declared]].map(
+        ([write, restore], index) => element("button", {
+          "ax-contract-write-handler": write, "ax-contract-restore-handler": restore, onclick: restore, children: index,
+        }),
+      ));
+      const buttons = [...host.querySelectorAll("button")];
+      const clickEach = () => buttons.map(button => {
+        button.click();
+        return calls.splice(0);
+      });
+      const before = clickEach();
+      patch = true;
+      handlers.update();
+      return { ...acrossPatches, samePatch: { before, after: clickEach() } };
+    },
+    expected: { written: ["Imperative", true, false, false], restored: "Declared", delegated: 1, removed: true, retained: true,
+      samePatch: { before: [["declared"], [], ["declared"]], after: [["declared"], [], ["declared"]] } },
+  });
+});
+
+test("Axiu setAttribute: installs a handler before a directive stops declarative processing", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, setAttribute, element, mount } } = await import(moduleURL);
+      let calls = 0;
+      const handler = () => { calls++; };
+      directive("contract-imperative-only", (_value, vnode) => {
+        setAttribute("onclick", handler, vnode);
+        return false;
+      });
+      const host = document.querySelector("#host");
+      mount(host, () => element("button", { "ax-contract-imperative-only": true, onclick: handler }));
+      const button = host.querySelector("button");
+      button.click();
+      return { calls, inline: button.hasAttribute("onclick") };
+    },
+    expected: { calls: 1, inline: false },
+  });
+});
+
+test("Axiu setAttribute: rejects non-owned and retired VNodes after remount", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, setAttribute, element, mount } } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      let current;
+      directive("contract-owned", (_value, vnode) => { current = vnode; });
+      const View = () => element("section", { "ax-contract-owned": true });
+      const app = mount(host, View);
+      const retired = current;
+      const old = retired.dom;
+      setAttribute("data-label", "Before retire", retired);
+      const wasWritable = old.getAttribute("data-label") === "Before retire";
+      app.unmount();
+      mount(host, View);
+      const live = current.dom;
+      for (const vnode of [{ ...current }, retired]) {
+        try {
+          setAttribute("data-label", "Forbidden", vnode);
+        } catch {
+          // Either rejection channel leaves the DOM untouched.
+        }
+      }
+      return { wasWritable, old: old.getAttribute("data-label"), live: live.getAttribute("data-label"),
+        retained: host.querySelector("section") === live };
+    },
+    expected: { wasWritable: true, old: "Before retire", live: null, retained: true },
+  });
+});
+
+test("Axiu setAttribute: rejects a superseded VNode even when its element survives", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, setAttribute, element, mount } } = await import(moduleURL);
+      let exposed = true;
+      let stale;
+      directive("contract-superseded", (_value, vnode) => { stale = vnode; });
+      const host = document.querySelector("#host");
+      const app = mount(host, () => element("section", exposed ? { "ax-contract-superseded": true } : {}));
+      const before = stale.dom;
+      exposed = false;
+      app.update();
+      let rejected = false;
+      try {
+        setAttribute("data-lifetime", "Obsolete", stale);
+      } catch {
+        rejected = true;
+      }
+      return { rejected, retained: host.querySelector("section") === before, label: before.getAttribute("data-lifetime") };
+    },
+    expected: { rejected: true, retained: true, label: null },
+  });
+});
+
+test("Axiu updateVnode: rejects non-owned and retired VNodes after remount", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, updateVnode, element, mount } } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      let current;
+      let label = "Initial";
+      let childRenders = 0;
+      const Child = () => { childRenders++; return element("output", { children: label }); };
+      directive("contract-local-owned", (_value, vnode) => { current = vnode; });
+      const View = () => element("section", { "ax-contract-local-owned": true, children: element(Child, {}) }, "target");
+      const app = mount(host, View);
+      const retired = current;
+      const old = retired.dom;
+      app.unmount();
+      const retiredText = old.textContent;
+      const next = mount(host, View);
+      const live = current.dom;
+      const superseded = current;
+      next.update();
+      label = "New value";
+      const before = childRenders;
+      for (const vnode of [{ ...current }, retired, superseded]) {
+        try {
+          updateVnode(vnode);
+        } catch {
+          // The local patch must not reach either child.
+        }
+      }
+      const untouched = childRenders === before && live.textContent === "Initial" && old.textContent === retiredText;
+      updateVnode(current);
+      return { untouched, updated: live.textContent, retained: host.querySelector("section") === live };
+    },
+    expected: { untouched: true, updated: "New value", retained: true },
+  });
+});
+
+test("Axiu updateVnode: does not reenter an active patch requested from a directive", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, updateVnode, element, mount } } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      let current;
+      let label = "Initial";
+      let armed = false;
+      let stale = false;
+      let renders = 0;
+      let childRenders = 0;
+      const visibleInsideDirective = [];
+      directive("contract-local-target", (_value, vnode) => { current = vnode; });
+      directive("contract-local-request", () => {
+        if (armed) {
+          armed = false;
+          visibleInsideDirective.push(current.dom.textContent);
+          label = "Local";
+          updateVnode(current);
+          visibleInsideDirective.push(current.dom.textContent);
+        } else if (stale) {
+          updateVnode(current);
+        }
+      });
+      const Child = () => { childRenders++; return element("output", { children: label }); };
+      const app = mount(host, () => {
+        renders++;
+        const target = element("section", { "ax-contract-local-target": true, children: element(Child, {}) }, "target");
+        const request = element("aside", { "ax-contract-local-request": true }, "request");
+        return stale ? [request, target] : [target, request];
+      });
+      const target = host.querySelector("section");
+      label = "Outer";
+      armed = true;
+      app.update();
+      const result = { visibleInsideDirective, renders, retained: host.querySelector("section") === target, text: target.textContent };
+      stale = true;
+      const before = childRenders;
+      app.update();
+      return { ...result, staleIgnored: childRenders - before === 1 };
+    },
+    expected: { visibleInsideDirective: ["Outer", "Outer"], renders: 2, retained: true, text: "Local", staleIgnored: true },
+  });
+});
+
+test("Axiu updateVnode: applies a fresh deferred request after an explicit root pass", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, updateVnode, element, mount } } = await import(moduleURL);
+      let target;
+      let requested;
+      let label = "Initial";
+      let renders = 0;
+      directive("contract-local-turn-target", (_value, vnode) => { target = vnode; });
+      directive("contract-local-turn-request", () => {
+        if (renders === 2) {
+          label = "After root";
+          requested = target;
+          updateVnode(requested);
+        }
+      });
+      const Child = () => element("output", {
+        children: label,
+        "ax-update": () => {
+          if (label === "First local") {
+            label = "During root";
+            app.update();
+          }
+        },
+      });
+      const app = mount("#host", () => {
+        renders++;
+        return [element("section", { "ax-contract-local-turn-target": true, children: element(Child, {}) }),
+          element("aside", { "ax-contract-local-turn-request": true })];
+      });
+      const firstLocal = target;
+      const output = target.dom.querySelector("output");
+      label = "First local";
+      updateVnode(firstLocal);
+      return { renders, refreshedRequest: requested !== firstLocal, retained: target.dom.querySelector("output") === output,
+        text: output.textContent };
+    },
+    expected: { renders: 2, refreshedRequest: true, retained: true, text: "After root" },
+  });
+});
+
+test("Axiu updateVnode: patches only declared children and drains a request made during their commit", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { directive, updateVnode, element, mount } } = await import(moduleURL);
+      let label = "Before";
+      let target;
+      let renders = 0;
+      let siblingRenders = 0;
+      const lifecycle = [];
+      const visibleDuringCommit = [];
+      directive("contract-local-child", (_value, vnode) => { target = vnode; });
+      const Child = () => element("output", {
+        children: label,
+        "ax-cleanup": ({ dom }) => { lifecycle.push(`cleanup:${dom.textContent}`); },
+        "ax-update": ({ dom }) => {
+          lifecycle.push(`commit:${dom.textContent}`);
+          if (label === "After") {
+            label = "From commit";
+            visibleDuringCommit.push(dom.textContent);
+            updateVnode(target);
+            updateVnode(target);
+            visibleDuringCommit.push(dom.textContent);
+          }
+        },
+      });
+      const Sibling = () => { siblingRenders++; return element("aside", { children: label }); };
+      const host = document.querySelector("#host");
+      mount(host, () => {
+        renders++;
+        return [element("section", { "ax-contract-local-child": true,
+          children: [element("p", { title: label, children: label }), element(Child, {})] }, "target"),
+        element(Sibling, {}, "neighbor")];
+      });
+      const section = host.querySelector("section");
+      const output = section.querySelector("output");
+      label = "After";
+      updateVnode(target);
+      return { renders, siblingRenders, retained: host.querySelector("section") === section && section.querySelector("output") === output,
+        text: output.textContent, declared: [section.querySelector("p").textContent, section.querySelector("p").title],
+        neighbor: host.querySelector("aside").textContent, lifecycle, visibleDuringCommit };
+    },
+    expected: { renders: 1, siblingRenders: 1, retained: true, text: "From commit", declared: ["Before", "Before"],
+      neighbor: "Before", lifecycle: ["cleanup:Before", "commit:After", "cleanup:After", "commit:From commit"],
+      visibleDuringCommit: ["After", "After"] },
+  });
+});
+
+test("Axiu updateVnode: reconciles local ax-for rows without rendering the root", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { mountLocalRepeat, capabilityRuntime: { updateVnode } } = await import(moduleURL);
+      const { rows, list, rootRenders } = mountLocalRepeat("#host");
+      const [first, second] = list.dom.children;
+      rows[1].label = "Revised";
+      rows.reverse();
+      updateVnode(list);
+      return { rootRenders: rootRenders(), retained: list.dom.children[0] === second && list.dom.children[1] === first,
+        labels: Array.from(list.dom.children, row => row.textContent) };
+    },
+    expected: { rootRenders: 1, retained: true, labels: ["Revised", "First"] },
   });
 });
 

@@ -1,4 +1,4 @@
-import { directive, mount } from "../src/axiu";
+import { directive, mount, type VNode } from "../src/axiu";
 import type { Props, View } from "../src/jsx-runtime";
 
 type StatusRow = { id: number; label: string };
@@ -417,6 +417,22 @@ export function mountDirectiveFilteredList(target: string) {
   return { state, app, previous };
 }
 
+export function mountLocalRepeat(target: string) {
+  const rows = [{ id: 1, label: "First" }, { id: 2, label: "Second" }];
+  let list!: VNode;
+  let rootRenders = 0;
+  directive("contract-local-list", (_value, vnode) => { list = vnode; });
+  mount(target, () => {
+    rootRenders++;
+    return (
+      <ul ax-contract-local-list ax-for={rows}>
+        {(row: Panel) => <li key={row.id}>{row.label}</li>}
+      </ul>
+    );
+  });
+  return { rows, list, rootRenders: () => rootRenders };
+}
+
 export function mountLateDirective(target: string) {
   const state = { omit: false, omitConsumed: false };
   const app = mount(target, () => (
@@ -818,6 +834,64 @@ export function mountAsyncCreate({ target, hooks, load }: {
     });
     return <output>{state.value}</output>;
   });
+}
+
+export function mountAdoptionPanel({ target, hooks, inspect }: {
+  target: Element;
+  hooks: Pick<ComponentHooks, "onCreate" | "onUpdate">;
+  inspect: (vnode: MountedVNode, oldProps: Props | undefined) => void;
+}) {
+  const state = { rows: [{ id: 3, label: "North" }, { id: 8, label: "South" }], clicks: 0 };
+  const ref = { current: null as Element | null };
+  const lifecycle: string[] = [];
+  directive("contract-adopt", (_value, vnode, oldProps) => inspect(vnode, oldProps));
+  const app = mount(target, () => {
+    hooks.onCreate(() => { lifecycle.push(`component create:${target.querySelector("button")?.textContent}`); });
+    hooks.onUpdate(() => { lifecycle.push("component update"); });
+    return (
+      <section class="client" ax-contract-adopt ax-ref={ref}
+        ax-create={({ dom }) => { lifecycle.push(`element create:${dom.querySelector("button")?.textContent}`); }}
+        ax-update={() => { lifecycle.push("element update"); }}>
+        <button type="button" onclick={() => { state.clicks++; }}>Client</button>
+        <ul ax-for={state.rows}>{(row: StatusRow) => <li key={row.id}>{row.label}</li>}</ul>
+        <output>{state.clicks}</output>
+        <small>Ready</small>
+      </section>
+    );
+  });
+  return { app, state, ref, lifecycle };
+}
+
+const adoptionItems = {
+  rows: [{ id: 1, label: "One" }, { id: 2, label: "Two" }],
+  selected: "",
+  select(label: string) { this.selected = label; },
+};
+
+function AdoptRows() {
+  return <section><ul ax-for={adoptionItems.rows}>{(row: { id: number; label: string }) =>
+    <li key={row.id}><button onclick={() => adoptionItems.select(row.label)}>{row.label}</button></li>
+  }</ul><output>{adoptionItems.selected}</output></section>;
+}
+
+export function mountAdoptRows(target: Element) {
+  return { app: mount(target, AdoptRows), state: adoptionItems };
+}
+
+export function mountInputFragment() {
+  return <>Fragment {0}</>;
+}
+
+export function mountReservedTitles(target: Element) {
+  const state = { rows: [{ id: 2, title: "First" }, { id: 5, title: "Second" }], hint: "First hint" };
+  const app = mount(target, () => (
+    <ul ax-for={state.rows}>{(row: { id: number; title: string }) => (
+      <li key={row.id} title="Static title" data-row={row.id}>
+        <span title={row.title} data-hint={state.hint}>{row.title}</span>
+      </li>
+    )}</ul>
+  ));
+  return { app, state };
 }
 
 export async function waitForOutput(output: Element, value: string) {

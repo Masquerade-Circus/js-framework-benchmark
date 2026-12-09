@@ -85,6 +85,7 @@ function compile(source: string, tree: Ast): string {
     const refs: string[] = [];
     const refSlots: number[] = [];
     const clonePaths: { owner: string; parent: string; previous: string | null; index: number }[] = [];
+    const attributeNames = new Set<string>();
     const keeps: { slot: number; start: number; end: number }[] = [];
     const classDefaults = new Map<number, string>();
     let canClone = true;
@@ -159,6 +160,7 @@ function compile(source: string, tree: Ast): string {
           }
           continue;
         }
+        attributeNames.add(target);
         const value = expr(attr);
         if (value) {
           if (!/^on/i.test(name)) dynamicAttrs++;
@@ -171,7 +173,7 @@ function compile(source: string, tree: Ast): string {
           }
           attrs.push(`${q(name)}:${binding(owner, name, value)}`);
         } else if (attr.value?.type === "Literal" && !read(attr.value).includes("&") && /^(class|id|type|title|role|aria-[\w-]+|data-[\w-]+)$/.test(name)) {
-          make.push(`${owner}.setAttribute(${q(name)},${q(attr.value.value)});`);
+          make.push(`if(!r?.has(${q(target)})){${owner}.setAttribute(${q(name)},${q(attr.value.value)});}`);
           attrs.push(`${q(name)}:${q(attr.value.value)}`);
         } else {
           return null;
@@ -179,7 +181,7 @@ function compile(source: string, tree: Ast): string {
       }
       // With no other dynamic attribute the clone keeps the same attribute order.
       if (dynamicAttrs === 1 && initialClass) {
-        classSeeds.push(`${owner}.setAttribute("class",${q(initialClass.value)});`);
+        classSeeds.push(`if(!r?.has("class")){${owner}.setAttribute("class",${q(initialClass.value)});}`);
         classDefaults.set(initialClass.slot, initialClass.value);
       }
       const content = children(current);
@@ -264,8 +266,7 @@ function compile(source: string, tree: Ast): string {
     }
     const sharedCode = shared.size ? `,{${[...shared].map(([i, fn]) => `${i}:${fn}`).join(",")}}` : "";
     for (const i of shared.keys()) values[i] = parameter!;
-    let clone = "undefined";
-    if (canClone) {
+    const locate = (() => {
       const live = new Set(refs);
       // The paths are in preorder, so all required descendants mark their ancestors first.
       for (let i = clonePaths.length - 1; i >= 0; i--) {
@@ -280,8 +281,8 @@ function compile(source: string, tree: Ast): string {
           : index === 0 ? `${parent}.firstElementChild` : `${parent}.children[${index}]`;
         cloneRefs.push(`const ${owner}=${path};`);
       }
-      clone = `e0=>{${cloneRefs.join("")}return [${refs.join(",")}];}`;
-    }
+      return `e0=>{${cloneRefs.join("")}return [${refs.join(",")}];}`;
+    })();
     const bindWriters = slots.map((name, i) => name === "ax-keep" ? "" : `const w${i}=w[${i}];`).join("");
     const writeSlot = (name: string | null, i: number, fresh = false) => {
       const value = `v${i}`;
@@ -321,7 +322,9 @@ function compile(source: string, tree: Ast): string {
     const initialize = canClone && slots.length ? `if(f){${slots.map((name, i) => name === "ax-keep" ? "" : writeSlot(name, i, true)).join("")}${
       keeps.map(({slot}) => `p[${slot}]=v[o+${slot}];`).join("")}return;}` : "";
     const apply = `w=>{${bindWriters}return ({nodes:n,values:p,bulk:b},v,o,e,f)=>{${initialize}${writes}};}`;
-    definitions.push(`const ${shape}=${k}.defineBlock(d=>{${make.join("")}return {root:e0,nodes:[${refs.join(",")}]};},${q(slots)},${q(refSlots)},v=>${describe},${clone},${apply}${sharedCode});`);
+    const locator = canClone ? locate : "undefined";
+    const adoption = `${sharedCode || ",undefined"},${canClone ? "undefined" : locate}`;
+    definitions.push(`const ${shape}=${k}.defineBlock((d,r)=>{${make.join("")}return {root:e0,nodes:[${refs.join(",")}]};},${q(slots)},${q(refSlots)},v=>${describe},${locator},${apply}${adoption},${q([...attributeNames])});`);
 
     if (!fixed) {
       replace(row, `${k}.block(${q(tag)},${shape},[${values.join(",")}],(${read(key)}))`);
