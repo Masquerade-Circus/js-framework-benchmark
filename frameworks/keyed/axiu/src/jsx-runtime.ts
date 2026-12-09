@@ -1,4 +1,4 @@
-export const Fragment = Symbol("KumoDOM.Fragment");
+export const Fragment = Symbol("Axiu.Fragment");
 
 export type Key = string | number | symbol;
 export type View = JSX.Element | string | number | bigint | boolean | null | undefined | readonly View[];
@@ -33,17 +33,17 @@ export namespace JSX {
   }
   export interface IntrinsicElements {
     [tag: string]: Props & {
-      "k-if"?: unknown;
-      "k-show"?: unknown;
-      "k-text"?: string | number | bigint | boolean | null;
-      "k-class"?: ClassBinding | null;
-      "k-style"?: StyleBinding | null;
-      "k-html"?: string | null;
-      "k-ref"?: Ref | null;
-      "k-create"?: (vnode: VNode) => void | Cleanup;
-      "k-update"?: (vnode: VNode, oldProps: Props) => void | Cleanup;
-      "k-cleanup"?: (vnode: VNode) => void;
-      "k-remove"?: (vnode: VNode) => void;
+      "ax-if"?: unknown;
+      "ax-show"?: unknown;
+      "ax-text"?: string | number | bigint | boolean | null;
+      "ax-class"?: ClassBinding | null;
+      "ax-style"?: StyleBinding | null;
+      "ax-html"?: string | null;
+      "ax-ref"?: Ref | null;
+      "ax-create"?: (vnode: VNode) => void | Cleanup;
+      "ax-update"?: (vnode: VNode, oldProps: Props) => void | Cleanup;
+      "ax-cleanup"?: (vnode: VNode) => void;
+      "ax-remove"?: (vnode: VNode) => void;
     };
   }
 }

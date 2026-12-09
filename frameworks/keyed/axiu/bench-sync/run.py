@@ -13,18 +13,18 @@ import subprocess
 
 base = Path(__file__).resolve().parent
 root = base.parents[3]
-parser = argparse.ArgumentParser(description='Mide ejecución síncrona de dos bundles de KumoDOM.')
+parser = argparse.ArgumentParser(description='Mide ejecución síncrona de dos bundles de Axiu.')
 parser.add_argument('suite', choices=['inventory', 'table'])
 parser.add_argument('output', type=Path, help='directorio nuevo para evidencia y resumen')
 parser.add_argument('control', type=Path, help='bundle JS autocontenido del control')
 parser.add_argument('candidate', type=Path, help='bundle JS autocontenido de la variante')
 parser.add_argument('--smoke', action='store_true', help='solo verifica el runner con dos pares por contraste')
 for role in ('control', 'candidate'):
-    parser.add_argument(f'--{role}-page', choices=['kumodom', 'vanillajs', 'inferno'], default='kumodom')
+    parser.add_argument(f'--{role}-page', choices=['axiu', 'vanillajs', 'inferno'], default='axiu')
 parser.add_argument('--ab-only', action='store_true', help='omite A/A cuando el ruido ya se midió en el mismo entorno')
 args = parser.parse_args()
 pages = {'control': args.control_page, 'candidate': args.candidate_page}
-if args.suite != 'table' and any(page != 'kumodom' for page in pages.values()):
+if args.suite != 'table' and any(page != 'axiu' for page in pages.values()):
     parser.error('las páginas de referencia pertenecen a la suite table')
 builds = {'control': args.control.resolve(strict=True), 'candidate': args.candidate.resolve(strict=True)}
 if any(not path.is_file() or path.stat().st_size == 0 for path in builds.values()):

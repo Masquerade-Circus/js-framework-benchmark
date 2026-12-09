@@ -86,7 +86,6 @@ class Store {
       this.selected = null;
       this.restoreSelectionOnDelete = false;
     }
-    return this;
   }
   run() {
     this.data = this.buildData();

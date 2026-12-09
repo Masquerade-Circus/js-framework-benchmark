@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "js-framework-benchmark-vanillajs",
+      "name": "js-framework-benchmark-axiu",
       "devDependencies": {
         "esbuild": "^0.28.2",
         "typescript": "^7.0.2",

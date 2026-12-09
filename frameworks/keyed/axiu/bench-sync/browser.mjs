@@ -16,7 +16,7 @@ const samples = level === 'smoke' ? 3 : suite === 'inventory' ? 36 : 8;
 const bundle = mode === 'sandbox' ? null : readFileSync(input);
 const route = '/dist/main.js';
 const tablePages = {
-  kumodom: ['../index.html', './dist/main.js'],
+  axiu: ['../index.html', './dist/main.js'],
   vanillajs: ['../../vanillajs/index.html', 'src/Main.js'],
   inferno: ['../../inferno/index.html', 'dist/main.js'],
 };

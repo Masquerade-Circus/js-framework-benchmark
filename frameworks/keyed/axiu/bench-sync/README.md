@@ -1,25 +1,25 @@
-# Diagnóstico de ejecución síncrona de KumoDOM
+# Diagnóstico de ejecución síncrona de Axiu
 
-Compara el trabajo que KumoDOM ejecuta hasta que termina cada acción, incluidas las mutaciones síncronas del DOM. El script despacha clics programáticos sin esperar `requestAnimationFrame`, layout, `Paint` ni `Commit` entre acciones. Los resultados son tiempos transcurridos en el navegador local. El runner y el WGM oficial de CPU se mantienen separados.
+Compara el trabajo que Axiu ejecuta hasta que termina cada acción, incluidas las mutaciones síncronas del DOM. El script despacha clics programáticos sin esperar `requestAnimationFrame`, layout, `Paint` ni `Commit` entre acciones. Los resultados son tiempos transcurridos en el navegador local. El runner y el WGM oficial de CPU se mantienen separados.
 
 ## Ejecutar una comparación
 
 Desde la raíz del repositorio, usa Python 3.10 o posterior, el Node del proyecto, `webdriver-ts` compilado con sus dependencias, Chrome en `/usr/bin/google-chrome` y una sesión Linux con `systemd --user` y cgroup v2. Pasa dos bundles ESM autocontenidos de confianza y una ruta de salida nueva cuyo directorio padre ya exista. El runner copia los bundles y registra sus SHA-256.
 
 ```sh
-bench=frameworks/keyed/kumodom/bench-sync
+bench=frameworks/keyed/axiu/bench-sync
 python3 "$bench/run.py" inventory tmp/inventario-mi-cambio CONTROL_INVENTARIO.js VARIANTE_INVENTARIO.js
 python3 "$bench/run.py" table tmp/tabla-mi-cambio CONTROL_TABLA.js VARIANTE_TABLA.js
 ```
 
-Para preparar los bundles de inventario, compila la misma vista con cada copia de KumoDOM, incluidas las dependencias de su compilador. Cada ruta de salida debe ser nueva. Si el cambio usa un flag, conserva la misma fuente y compila con el flag apagado y encendido.
+Para preparar los bundles de inventario, compila la misma vista con cada copia del framework, incluidas las dependencias de su compilador. El script usa `ax-for` y el compilador de Axiu en las copias actuales, o `k-for` y el compilador original en una copia histórica de KumoDOM. Cada ruta de salida debe ser nueva. Si el cambio usa un flag, conserva la misma fuente y compila con el flag apagado y encendido.
 
 ```sh
-node "$bench/build-inventory.mjs" RUTA_KUMODOM_CONTROL tmp/build-inventario-control
-node "$bench/build-inventory.mjs" RUTA_KUMODOM_VARIANTE tmp/build-inventario-variante
+node "$bench/build-inventory.mjs" RUTA_FRAMEWORK_CONTROL tmp/build-inventario-control
+node "$bench/build-inventory.mjs" RUTA_FRAMEWORK_VARIANTE tmp/build-inventario-variante
 ```
 
-Usa el `inventory.js` de cada salida en la primera comparación. Para la tabla, ejecuta `npm run build-prod` en cada copia de KumoDOM y pasa sus respectivos `dist/main.js` a la segunda. El diagnóstico de tabla usa el HTML y CSS del checkout donde se ejecuta el runner.
+Usa el `inventory.js` de cada salida en la primera comparación. Para la tabla, ejecuta `npm run build-prod` en cada copia del framework y pasa sus respectivos `dist/main.js` a la segunda. El diagnóstico de tabla usa el HTML y CSS del checkout donde se ejecuta el runner.
 
 Agrega `--smoke` para validar las dos entradas, las operaciones y el reporte con dos pares por contraste. Ese modo no permite sacar conclusiones de rendimiento. La campaña normal reúne 20 pares A/B y 20 A/A, con ambos órdenes balanceados y Chrome nuevo por corrida. El script ejecuta los casos en serie, verifica el sandbox y aplica 1 GB decimal por caso sin swap. Ante una falla, consulta el log que indica el script y usa una ruta nueva para reintentar.
 
@@ -27,7 +27,7 @@ Para contrastar con las referencias, conserva el HTML real de cada implementaci�
 
 ```sh
 python3 "$bench/run.py" table tmp/tabla-vanilla \
-  frameworks/keyed/vanillajs/src/Main.js frameworks/keyed/kumodom/dist/main.js \
+  frameworks/keyed/vanillajs/src/Main.js frameworks/keyed/axiu/dist/main.js \
   --control-page vanillajs
 ```
 

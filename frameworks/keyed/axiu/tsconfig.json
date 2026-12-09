@@ -11,7 +11,7 @@
     "moduleDetection": "force",
 
     "jsx": "react-jsx", // Support JSX syntax
-    "jsxImportSource": "kumodom",
+    "jsxImportSource": "axiu",
     "allowJs": true, // Allow JavaScript files to be compiled
     "esModuleInterop": true, // Enable compatibility with CommonJS modules
 
@@ -25,9 +25,9 @@
 
     "rootDir": ".",
     "paths": {
-      "@kumodom/*": ["./src/*"],
-      "kumodom/jsx-runtime": ["./src/jsx-runtime.ts"],
-      "kumodom/compiler-runtime": ["./src/kumodom.ts"]
+      "@axiu/*": ["./src/*"],
+      "axiu/jsx-runtime": ["./src/jsx-runtime.ts"],
+      "axiu/compiler-runtime": ["./src/axiu.ts"]
     }
   },
   "include": ["src/**/*", "tests/*.tsx", "build.mts"],

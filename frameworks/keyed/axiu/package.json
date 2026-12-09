@@ -1,7 +1,7 @@
 {
-  "name": "js-framework-benchmark-kumodom",
+  "name": "js-framework-benchmark-axiu",
   "version": "0.0.8",
-  "description": "KumoDOM keyed benchmark",
+  "description": "Axiu keyed benchmark",
   "js-framework-benchmark": {
     "frameworkVersion": "0.0.8",
     "language": "TypeScript"

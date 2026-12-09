@@ -1,4 +1,4 @@
-# KumoDOM: viabilidad de las tres ideas prioritarias
+# Axiu: viabilidad de las tres ideas prioritarias
 
 **Estado:** el núcleo conserva la separación de identidad, orden y almacenamiento (#6), junto con el montaje y los escritores compilados. La selección por diferencia certificada (#1) y el índice inverso de sus consumidores (#3) son antecedentes retirados. Las secciones de viabilidad describen propuestas y sus criterios, no rutas del runtime vigente.
 
@@ -6,7 +6,7 @@ La ruta más corta es montar y reconciliar una vista con clave usando registros 
 
 ## Punto de partida previo al cambio
 
-- [`mount`](src/kumodom.ts) resuelve el contenedor, pero todavía no monta la vista. [`jsx` y `jsxs`](src/jsx-runtime.ts) son esqueletos. El [`build-prod`](package.json) empaqueta TSX con esbuild y la [configuración](tsconfig.json) dirige el descenso ordinario al runtime propio. No hay una fase que analice dependencias o emita diferencias.
+- En el punto de partida de KumoDOM, `mount` resolvía el contenedor, pero todavía no montaba la vista. `jsx` y `jsxs` eran esqueletos. `build-prod` empaquetaba TSX con esbuild y la configuración dirigía el descenso ordinario al runtime propio. Aún no había una fase que analizara dependencias o emitiera diferencias.
 - La [app actual](src/main.tsx) declara los botones, los conecta al Store y deja el `<tbody>` vacío. El [Store](src/store.ts) muta etiquetas en sitio en `update()` y permuta entradas del mismo array en `swapRows()`. La igualdad por referencia de un array o de una fila no certifica que la vista siga vigente.
 - La [vista acordada del benchmark](COMPILACION-Y-VISTA.md#vista-del-benchmark) exige leer el Store directamente. El [contrato síncrono v3](../../../tmp/x-robot/kumodom-v3-indice.md) queda como antecedente de rutas internas, fuera de la API pública.
 
@@ -15,7 +15,7 @@ La ruta más corta es montar y reconciliar una vista con clave usando registros 
 ## Implementación actual
 
 - **#6.** El runtime conserva un orden y un `Map` por ámbito. Compara el tipo antes de retener una instancia. Para un reordenamiento real calcula una subsecuencia creciente de posiciones retenidas, con lo que evita mover los nodos de esa subsecuencia. Elimina los registros de evento de los nodos retirados.
-- **Bloques compilados.** El compilador emite el montaje y los escritores de bloques nativos compatibles dentro de `k-for`. El runtime recoge los valores de cada fila y compara los enlaces antes de escribir. Los demás casos pasan por el respaldo JSX.
+- **Bloques compilados.** El compilador emite el montaje y los escritores de bloques nativos compatibles dentro de `ax-for`. El runtime recoge los valores de cada fila y compara los enlaces antes de escribir. Los demás casos pasan por el respaldo JSX.
 - **Rutas retiradas.** La selección certificada, el índice inverso de sus consumidores y el registro de escrituras sobre colecciones privadas dejaron de formar parte del compilador y del runtime. `app.update()` conserva la reconciliación sin avisos manuales.
 
 Los tests de Chrome comparan ambos bundles, incluida una vista con dos listas que leen la misma selección. La prueba con `MutationObserver` comprueba qué nodos del DOM cambian. El [perfil histórico](README.md#perfil-histórico-de-la-selección-certificada) documenta el contraste de visitas que existía antes de retirar el atajo.
@@ -50,11 +50,11 @@ La propuesta partía de **un índice inverso plano**, por identidad de la fuente
 
 ### Qué lee la vista y qué escribe una acción
 
-El compilador podría registrar lecturas demostrables del TSX. En la vista del benchmark, `store.data` se vincula a la estructura y al contenido de `k-for`. `store.selected` se vincula al cálculo de la clase de selección dentro de esa región. El índice de dependencias localiza la región o el grupo de enlaces. El índice keyed de la región tiene otra responsabilidad: resolver una clave a su instancia montada. No se necesita una suscripción del Store por cada fila.
+El compilador podría registrar lecturas demostrables del TSX. En la vista del benchmark, `store.data` se vincula a la estructura y al contenido de `ax-for`. `store.selected` se vincula al cálculo de la clase de selección dentro de esa región. El índice de dependencias localiza la región o el grupo de enlaces. El índice keyed de la región tiene otra responsabilidad: resolver una clave a su instancia montada. No se necesita una suscripción del Store por cada fila.
 
 Por separado, el compilador podría resumir las escrituras de métodos que logre analizar junto con sus llamadas. Para esta vista, `select(id)` afecta `selected`, `update()` cambia etiquetas en `data` a través de `updateData()` y `swapRows()` cambia el orden en `data`. Si el resumen solo indica que cambió `data`, localiza la región, pero no demuestra cuáles filas o enlaces cambiaron. Un resumen que permite descartar trabajo debe cubrir todas las mutaciones relevantes desde la última vista aplicada, incluidas las que pasen por alias o llamadas indirectas. Ante lecturas opacas, llamadas no resueltas o cobertura incompleta, el motor vuelve a reconciliar por clave y valor en el ámbito que pueda cubrir.
 
-`linkState(store)` queda como opción por evaluar, no como requisito de la vista. Registrar solo propiedades de primer nivel y sus regiones consume espacio según el número de propiedades y relaciones registradas, aparte de los registros de montaje que ya necesita `k-for`. Un `Proxy` superficial puede detectar asignaciones a `store.data` hechas a través de él, pero no una escritura en `data[i].label`, ni un intercambio en el mismo array, ni una escritura que use una referencia al objeto original. Para esas vías hace falta instrumentación, un aviso fiable o reconciliación. No se presupone un proxy profundo ni se afirma un ahorro medido.
+`linkState(store)` queda como opción por evaluar, no como requisito de la vista. Registrar solo propiedades de primer nivel y sus regiones consume espacio según el número de propiedades y relaciones registradas, aparte de los registros de montaje que ya necesita `ax-for`. Un `Proxy` superficial puede detectar asignaciones a `store.data` hechas a través de él, pero no una escritura en `data[i].label`, ni un intercambio en el mismo array, ni una escritura que use una referencia al objeto original. Para esas vías hace falta instrumentación, un aviso fiable o reconciliación. No se presupone un proxy profundo ni se afirma un ahorro medido.
 
 ### Cuándo conviene una jerarquía
 

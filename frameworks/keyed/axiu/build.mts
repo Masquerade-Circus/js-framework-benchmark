@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { kumodomPlugin } from "./kumodom-plugin.mts";
+import { axiuPlugin } from "./axiu-plugin.mts";
 
 await build({
   entryPoints: ["src/main.tsx"],
@@ -7,5 +7,5 @@ await build({
   format: "esm",
   bundle: true,
   minify: true,
-  plugins: [kumodomPlugin],
+  plugins: [axiuPlugin],
 });

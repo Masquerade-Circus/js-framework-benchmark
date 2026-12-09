@@ -70,9 +70,9 @@ type Instance = HookOwner & {
 
 const mounted = new WeakSet<Element>();
 const newScope = (): Scope => ({ order: [], keys: new Map() });
-const internalProps = new Set(["children", "key", "k-for", "k-keep"]);
-const lifecycleProps = new Set(["k-create", "k-update", "k-cleanup", "k-remove"]);
-const builtInProps = new Set(["k-if", "k-show", "k-text", "k-class", "k-style", "k-html", "k-ref"]);
+const internalProps = new Set(["children", "key", "ax-for", "ax-keep"]);
+const lifecycleProps = new Set(["ax-create", "ax-update", "ax-cleanup", "ax-remove"]);
+const builtInProps = new Set(["ax-if", "ax-show", "ax-text", "ax-class", "ax-style", "ax-html", "ax-ref"]);
 const directives = new Map<string, Directive>();
 
 let renderingComponent: HookOwner | null = null;
@@ -83,7 +83,7 @@ function registerHook({ slot, callback, fresh }: {
 }) {
   const owner = renderingComponent;
   if (!owner || typeof callback !== "function") {
-    throw new TypeError("KumoDOM hooks need a callback registered during component render");
+    throw new TypeError("Axiu hooks need a callback registered during component render");
   }
   if (fresh !== void 0 && fresh !== creatingComponent) {
     return;
@@ -110,11 +110,11 @@ export function onRemove(callback: Cleanup): void {
 
 export function directive(name: string, callback: Directive): void {
   if (typeof name !== "string" || name.length === 0 || typeof callback !== "function") {
-    throw new TypeError("KumoDOM needs a directive name and callback");
+    throw new TypeError("Axiu needs a directive name and callback");
   }
-  const prop = `k-${name}`;
+  const prop = `ax-${name}`;
   if (internalProps.has(prop) || lifecycleProps.has(prop) || builtInProps.has(prop)) {
-    throw new TypeError(`KumoDOM reserves ${prop}`);
+    throw new TypeError(`Axiu reserves ${prop}`);
   }
   directives.set(prop, callback);
 }
@@ -131,7 +131,7 @@ export function defineBlock(
   const dynamicChildren: number[] = [];
   const templates = new WeakMap<Document, Element>();
   const writers = names.map((name, index): Writer | null => {
-      if (name === "k-keep") {
+      if (name === "ax-keep") {
         // The generated guard still uses this value slot, but never calls a writer for it.
         return null;
       }
@@ -219,7 +219,7 @@ const compiledRepeats = new WeakMap<JSX.Element, CompiledRepeat>();
 
 export function repeated(type: string, props: Props, fixed: FixedRows): JSX.Element {
   const view = jsx(type, props);
-  compiledRepeats.set(view, { fixed, collection: props["k-for"], render: props.children });
+  compiledRepeats.set(view, { fixed, collection: props["ax-for"], render: props.children });
   return view;
 }
 
@@ -353,7 +353,7 @@ class Events {
             void promise.then(
               () => { if (!skipped) { this.update(); } },
               (error) => {
-                console.error("KumoDOM delegated callback rejected:", error);
+                console.error("Axiu delegated callback rejected:", error);
                 if (!skipped) {
                   this.update();
                 }
@@ -575,7 +575,7 @@ function commitComponent({ hooks, events, fresh }: { hooks: ComponentHooks; even
           void callbackPromise(result)?.then(
             () => { if (fresh && hooks.active) { events.scheduleUpdate(); } },
             (error) => {
-              console.error(`KumoDOM ${fresh ? "onCreate" : "onUpdate"} rejected:`, error);
+              console.error(`Axiu ${fresh ? "onCreate" : "onUpdate"} rejected:`, error);
               if (fresh && hooks.active) {
                 events.scheduleUpdate();
               }
@@ -752,7 +752,7 @@ function reconcileEntries(parent: Parent, end: ChildNode | null, scope: Scope, i
       : typeof entry === "string" ? null : entry!.key ?? null;
     if (key === null) {
       if (keyed) {
-        throw new TypeError("Every k-for entry must declare a key");
+        throw new TypeError("Every ax-for entry must declare a key");
       }
       continue;
     }
@@ -1118,32 +1118,32 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
     instance = { type, key, first: node, last: node, children: newScope() };
   }
   if (instance.block) {
-    // A directive may replace the k-for renderer. Keep the existing DOM when the row's key and type still match so focus and local DOM state survive.
+    // A directive may replace the ax-for renderer. Keep the existing DOM when the row's key and type still match so focus and local DOM state survive.
     const generic = instance.block.shape.describe(instance.block.values);
     generic.key = instance.key;
     instance = adopt(instance.first, generic);
   }
   const node = instance.first as Element;
   const previous = instance.props;
-  if (previous && Object.hasOwn(previous, "k-keep") && Object.hasOwn(props, "k-keep") &&
-      Object.is(previous["k-keep"], props["k-keep"])) {
+  if (previous && Object.hasOwn(previous, "ax-keep") && Object.hasOwn(props, "ax-keep") &&
+      Object.is(previous["ax-keep"], props["ax-keep"])) {
     return instance;
   }
   if (instance.lifecycle) {
-    // Consume cleanup now, but keep the applied remove hook in case k-if retires this node.
+    // Consume cleanup now, but keep the applied remove hook in case ax-if retires this node.
     cleanupLifecycle(instance.lifecycle);
   }
-  if (instance.showReset && !Object.hasOwn(props, "k-show")) {
+  if (instance.showReset && !Object.hasOwn(props, "ax-show")) {
     instance.showReset();
     delete instance.showReset;
   }
-  if (instance.classReset && !Object.hasOwn(props, "k-class")) {
+  if (instance.classReset && !Object.hasOwn(props, "ax-class")) {
     instance.classReset();
     delete instance.classReset;
   }
   if (previous) {
     for (const name of Object.keys(previous)) {
-      if (!Object.hasOwn(props, name) && !internalProps.has(name) && !name.startsWith("k-")) {
+      if (!Object.hasOwn(props, name) && !internalProps.has(name) && !name.startsWith("ax-")) {
         writeProp(node, name, null, previous[name], events);
         if (instance.showReset && name.toLowerCase() === "style") {
           delete instance.showReset;
@@ -1168,7 +1168,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
   let vnode: VNode | null = null;
   let commit: (() => void | Cleanup) | null = null;
   let lifecycle: Lifecycle | null = null;
-  let ref = Object.hasOwn(props, "k-ref") ? instance.ref?.value : void 0;
+  let ref = Object.hasOwn(props, "ax-ref") ? instance.ref?.value : void 0;
   let ownChildren = false;
   const names = Object.keys(props);
   for (let i = 0; i < names.length; i++) {
@@ -1176,7 +1176,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
     if (internalProps.has(name)) {
       continue;
     }
-    const prefixed = name.startsWith("k-");
+    const prefixed = name.startsWith("ax-");
     const custom = prefixed ? directives.get(name) : null;
     const hook = lifecycleProps.has(name);
     const builtIn = prefixed && builtInProps.has(name);
@@ -1210,7 +1210,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
     }
     if (builtIn) {
       switch (name) {
-        case "k-if": {
+        case "ax-if": {
           if (!value) {
             // Keep the keyed or positional slot, never the old element or its resources.
             const marker = omitted?.first ?? doc.createComment("");
@@ -1224,7 +1224,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
           }
           break;
         }
-        case "k-show": {
+        case "ax-show": {
           const { style } = node as HTMLElement;
           if (value) {
             instance.showReset?.();
@@ -1241,7 +1241,7 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
           }
           break;
         }
-        case "k-style": {
+        case "ax-style": {
           const { style } = node as HTMLElement | SVGElement;
           if (style && value && typeof value === "object" && !Array.isArray(value)) {
             for (const property of Object.keys(value)) {
@@ -1255,11 +1255,11 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
           }
           break;
         }
-        case "k-text":
+        case "ax-text":
           ownChildren = true;
           vnode.children = value == null || value === "" || /^(script|style)$/.test(node.localName) ? [] : [String(value)];
           break;
-        case "k-class": {
+        case "ax-class": {
           instance.classReset?.();
           const reset = applyClassBinding({ node, value });
           if (reset) {
@@ -1269,11 +1269,11 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
           }
           break;
         }
-        case "k-html":
+        case "ax-html":
           ownChildren = true;
           vnode.children = sanitizedChildren({ node, value });
           break;
-        case "k-ref":
+        case "ax-ref":
           ref = typeof value === "function" || (typeof value === "object" && value !== null && "current" in value)
             ? value as Ref : void 0;
           break;
@@ -1298,9 +1298,9 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
         }
         break;
       }
-    } else if (name === "k-cleanup" || name === "k-remove") {
-      (lifecycle ??= { vnode })[name === "k-cleanup" ? "cleanup" : "remove"] = value as (vnode: VNode) => void;
-    } else if (name === (previous ? "k-update" : "k-create")) {
+    } else if (name === "ax-cleanup" || name === "ax-remove") {
+      (lifecycle ??= { vnode })[name === "ax-cleanup" ? "cleanup" : "remove"] = value as (vnode: VNode) => void;
+    } else if (name === (previous ? "ax-update" : "ax-create")) {
       const callback = value as (vnode: VNode, oldProps?: Props) => void | Cleanup;
       const current = vnode;
       commit = previous ? () => callback(current, previous) : () => callback(current);
@@ -1316,15 +1316,15 @@ function patch(parent: Parent, end: ChildNode | null, instance: Instance | null,
     delete instance.ref;
     release();
   }
-  if (!ownChildren && Object.hasOwn(props, "k-for")) {
-    const collection = (vnode?.props ?? props)["k-for"];
+  if (!ownChildren && Object.hasOwn(props, "ax-for")) {
+    const collection = (vnode?.props ?? props)["ax-for"];
     const render = vnode ? vnode.children[0] : props.children;
     const fixed = compiledRepeat({ view, collection, render })?.fixed;
     if (!Array.isArray(collection) || (!fixed && typeof render !== "function")) {
-      throw new TypeError("k-for needs an array and a function child");
+      throw new TypeError("ax-for needs an array and a function child");
     }
     if (vnode) {
-      applied["k-for"] = collection;
+      applied["ax-for"] = collection;
     }
     const region = (instance.region ??= { scope: instance.children! });
     if (fixed) {
@@ -1387,7 +1387,7 @@ export type Mount = {
 export function mount(destination: Element | string, App: Component): Mount {
   const target = typeof destination === "string" ? document.querySelector(destination) : destination;
   if (!target || target.nodeType !== 1 || mounted.has(target)) {
-    throw new TypeError("KumoDOM needs an unused element as mount target");
+    throw new TypeError("Axiu needs an unused element as mount target");
   }
   const scope: Scope & HookOwner = newScope();
   let active = true;
@@ -1510,7 +1510,7 @@ export function mount(destination: Element | string, App: Component): Mount {
         return;
       }
       if (!Number.isFinite(timeout) || timeout < 0 || timeout > 2_147_483_647) {
-        throw new RangeError("KumoDOM needs a valid debounce timeout in milliseconds");
+        throw new RangeError("Axiu needs a valid debounce timeout in milliseconds");
       }
       if (activeDispatch === events) {
         skipAutomaticUpdate = true;

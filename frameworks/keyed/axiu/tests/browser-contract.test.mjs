@@ -14,17 +14,17 @@ const packageRoot = dirname(fileURLToPath(new URL("../package.json", import.meta
 const scratchRoot = fileURLToPath(new URL("../../../../tmp/", import.meta.url));
 const fixture = fileURLToPath(new URL("./panels.tsx", import.meta.url));
 const origin = "http://127.0.0.1";
-const html = '<!doctype html><html lang="en"><title>KumoDOM panels</title><button type="button" id="outside">Outside</button><div id="host"></div></html>';
+const html = '<!doctype html><html lang="en"><title>Axiu panels</title><button type="button" id="outside">Outside</button><div id="host"></div></html>';
 
 let browser;
 let bundles;
 
 before(async () => {
   await mkdir(scratchRoot, { recursive: true });
-  const workdir = await mkdtemp(join(scratchRoot, "kumodom-contract-"));
+  const workdir = await mkdtemp(join(scratchRoot, "axiu-contract-"));
   try {
     // Run the normal production build with a consumer entry in a disposable copy.
-    // The control is the identical TSX bundled by esbuild without the KumoDOM pass.
+    // The control is the identical TSX bundled by esbuild without the Axiu pass.
     const excluded = new Set([".git", "dist", "node_modules", "tests", "tmp"]);
     await cp(packageRoot, workdir, {
       recursive: true,
@@ -101,7 +101,7 @@ async function checkBoth({ scenario, expected, variants = bundles, chromiumArgs 
 // One-shot Chrome exits on its own after taking the DOM snapshot. The scenario,
 // bundles and assertions are shared with the Playwright route.
 async function dumpScenario({ scenario, bundle, markup, chromiumArgs }) {
-  const dir = await mkdtemp(join(scratchRoot, "kumodom-chrome-"));
+  const dir = await mkdtemp(join(scratchRoot, "axiu-chrome-"));
   try {
     const page = join(dir, "case.html");
     const moduleURL = `data:text/javascript;base64,${Buffer.from(bundle).toString("base64")}`;
@@ -128,7 +128,7 @@ async function dumpScenario({ scenario, bundle, markup, chromiumArgs }) {
   }
 }
 
-test("KumoDOM: publishes accumulated private writes in row order for each mounted consumer", async () => {
+test("Axiu: publishes accumulated private writes in row order for each mounted consumer", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { receiveStatuses, statusViews } = await import(moduleURL);
@@ -160,7 +160,7 @@ test("KumoDOM: publishes accumulated private writes in row order for each mounte
   });
 });
 
-test("KumoDOM: retains reconciliation when a consumer can read a collection through its view", async () => {
+test("Axiu: retains reconciliation when a consumer can read a collection through its view", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { EscapingList, mountEscapingList, recordEscapingWrite } = await import(moduleURL);
@@ -169,7 +169,7 @@ test("KumoDOM: retains reconciliation when a consumer can read a collection thro
       recordEscapingWrite();
       app.update();
       const described = EscapingList();
-      described.props["k-for"][0].label = "Changed outside the mounted view";
+      described.props["ax-for"][0].label = "Changed outside the mounted view";
       app.update();
       return { text: row.textContent, retained: row === document.querySelector("#host article") };
     },
@@ -177,7 +177,7 @@ test("KumoDOM: retains reconciliation when a consumer can read a collection thro
   });
 });
 
-test("KumoDOM: publishes in-place writes from an ancestor directive without replacing rows", async () => {
+test("Axiu: publishes in-place writes from an ancestor directive without replacing rows", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { directiveWriteList, recordExposedWrite } = await import(moduleURL);
@@ -197,7 +197,7 @@ test("KumoDOM: publishes in-place writes from an ancestor directive without repl
   });
 });
 
-test("KumoDOM: publishes calculated-index writes once per affected row in list order", async () => {
+test("Axiu: publishes calculated-index writes once per affected row in list order", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { appendReadings, readingPanel, renameReading } = await import(moduleURL);
@@ -221,7 +221,7 @@ test("KumoDOM: publishes calculated-index writes once per affected row in list o
   });
 });
 
-test("KumoDOM: preserves calculated-index coercion and publishes writes made before an error", async () => {
+test("Axiu: preserves calculated-index coercion and publishes writes made before an error", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { appendReadings, readingPanel, renameReading, noteReading } = await import(moduleURL);
@@ -255,7 +255,7 @@ test("KumoDOM: preserves calculated-index coercion and publishes writes made bef
   });
 });
 
-test("KumoDOM: reconciles unapplied in-place edits when a selection event follows", async () => {
+test("Axiu: reconciles unapplied in-place edits when a selection event follows", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanels } = await import(moduleURL);
@@ -298,7 +298,7 @@ test("KumoDOM: reconciles unapplied in-place edits when a selection event follow
   });
 });
 
-test("KumoDOM: keeps keyed identity within a sibling scope and remounts retired or changed types", async () => {
+test("Axiu: keeps keyed identity within a sibling scope and remounts retired or changed types", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanels } = await import(moduleURL);
@@ -368,7 +368,7 @@ test("KumoDOM: keeps keyed identity within a sibling scope and remounts retired 
   });
 });
 
-test("KumoDOM: delegates to the mount target and drops superseded event callbacks", async () => {
+test("Axiu: delegates to the mount target and drops superseded event callbacks", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanels } = await import(moduleURL);
@@ -412,7 +412,7 @@ test("KumoDOM: delegates to the mount target and drops superseded event callback
   });
 });
 
-test("KumoDOM: clears a keyed list without reviving retired handlers or removing foreign children", async () => {
+test("Axiu: clears a keyed list without reviving retired handlers or removing foreign children", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanels } = await import(moduleURL);
@@ -460,7 +460,7 @@ test("KumoDOM: clears a keyed list without reviving retired handlers or removing
   });
 });
 
-test("KumoDOM unmount: keeps retired handles and delegated callbacks inert after remount", async () => {
+test("Axiu unmount: keeps retired handles and delegated callbacks inert after remount", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanels } = await import(moduleURL);
@@ -497,7 +497,7 @@ test("KumoDOM unmount: keeps retired handles and delegated callbacks inert after
       app.unmount();
       app.update();
 
-      // Bring the original row back into the native propagation path, without mounting it in KumoDOM.
+      // Bring the original row back into the native propagation path, without mounting it in Axiu.
       host.append(oldRow);
       oldRow.click();
       oldRow.remove();
@@ -519,7 +519,7 @@ test("KumoDOM unmount: keeps retired handles and delegated callbacks inert after
   });
 });
 
-test("KumoDOM unmount: runs cleanup once without reviving the root from a cleanup callback", async () => {
+test("Axiu unmount: runs cleanup once without reviving the root from a cleanup callback", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountUnmountResources } = await import(moduleURL);
@@ -573,7 +573,7 @@ test("KumoDOM unmount: runs cleanup once without reviving the root from a cleanu
 });
 
 for (const phase of ["patch", "commit", "event"]) {
-  test(`KumoDOM unmount: completes a request from ${phase} in the same turn without restarting the update`, async () => {
+  test(`Axiu unmount: completes a request from ${phase} in the same turn without restarting the update`, async () => {
     await checkBoth({
       scenario: async (moduleURL) => {
         const { mountUnmountRequest } = await import(moduleURL);
@@ -614,7 +614,7 @@ for (const phase of ["patch", "commit", "event"]) {
   });
 }
 
-test("KumoDOM: propagates a delegated edit to both the field and its summary", async () => {
+test("Axiu: propagates a delegated edit to both the field and its summary", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanels } = await import(moduleURL);
@@ -635,7 +635,7 @@ test("KumoDOM: propagates a delegated edit to both the field and its summary", a
   });
 });
 
-test("KumoDOM: delegates to the current ancestor handler after a synchronous update", async () => {
+test("Axiu: delegates to the current ancestor handler after a synchronous update", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountDelegatedSwitch } = await import(moduleURL);
@@ -647,7 +647,7 @@ test("KumoDOM: delegates to the current ancestor handler after a synchronous upd
   });
 });
 
-test("KumoDOM: dispatches with the applied row and reads its properties and methods at click time", async () => {
+test("Axiu: dispatches with the applied row and reads its properties and methods at click time", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountRowsWithLocalReceiver, mountSharedRows } = await import(moduleURL);
@@ -724,7 +724,7 @@ test("KumoDOM: dispatches with the applied row and reads its properties and meth
   });
 });
 
-test("KumoDOM: compiled list edits and moves preserve retained rows and reject a conflicting append", async () => {
+test("Axiu: compiled list edits and moves preserve retained rows and reject a conflicting append", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountSharedRows } = await import(moduleURL);
@@ -767,7 +767,7 @@ test("KumoDOM: compiled list edits and moves preserve retained rows and reject a
   });
 });
 
-test("KumoDOM: isolated selection leaves unrelated panel DOM untouched", async () => {
+test("Axiu: isolated selection leaves unrelated panel DOM untouched", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanels } = await import(moduleURL);
@@ -810,7 +810,7 @@ test("KumoDOM: isolated selection leaves unrelated panel DOM untouched", async (
   });
 });
 
-test("KumoDOM: updates selection across immutable regions when it comes from a value or getter", async () => {
+test("Axiu: updates selection across immutable regions when it comes from a value or getter", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountFrozenPanels } = await import(moduleURL);
@@ -843,7 +843,7 @@ test("KumoDOM: updates selection across immutable regions when it comes from a v
   });
 });
 
-test("KumoDOM: preserves the final class when JSX attributes share a DOM target", async () => {
+test("Axiu: preserves the final class when JSX attributes share a DOM target", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPanelsWithCompetingClasses } = await import(moduleURL);
@@ -867,7 +867,7 @@ test("KumoDOM: preserves the final class when JSX attributes share a DOM target"
   });
 });
 
-test("KumoDOM: binds nested nodes across static gaps and text between siblings", async () => {
+test("Axiu: binds nested nodes across static gaps and text between siblings", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountNestedPanels } = await import(moduleURL);
@@ -875,6 +875,8 @@ test("KumoDOM: binds nested nodes across static gaps and text between siblings",
       const rows = () => [...document.querySelectorAll("#host article")];
       const [first, second] = rows();
       const label = second.querySelector("div span");
+      const legacyText = () => rows().map(row => row.getAttribute("k-text"));
+      const initialLegacyText = legacyText();
 
       panels[1].label = "Revised";
       panels.reverse();
@@ -882,6 +884,7 @@ test("KumoDOM: binds nested nodes across static gaps and text between siblings",
       second.querySelector("a").click();
 
       return {
+        initialLegacyText, updatedLegacyText: legacyText(),
         retained: rows()[0] === second && rows()[1] === first && second.querySelector("div span") === label,
         links: rows().map((row) => [row.querySelector("a").dataset.open, row.querySelector("a").textContent]),
         labels: rows().map((row) => [row.querySelector("div").textContent, row.querySelector("footer").textContent]),
@@ -889,12 +892,13 @@ test("KumoDOM: binds nested nodes across static gaps and text between siblings",
         seen,
       };
     },
-    expected: { retained: true, links: [["2", "Revised"], ["1", "First"]],
+    expected: { initialLegacyText: ["First", "Second"], updatedLegacyText: ["Revised", "First"],
+      retained: true, links: [["2", "Revised"], ["1", "First"]],
       labels: [["Revised / 2", "Label:Revised"], ["First / 1", "Label:First"]], staticText: "Static note", seen: [2] },
   });
 });
 
-test("KumoDOM: prepares clones without exposing placeholders or changing classes", async () => {
+test("Axiu: prepares clones without exposing placeholders or changing classes", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountPreparedRows } = await import(moduleURL);
@@ -918,7 +922,7 @@ test("KumoDOM: prepares clones without exposing placeholders or changing classes
   });
 });
 
-test("KumoDOM: stops remaining props after a directive returns false without blocking children", async () => {
+test("Axiu: stops remaining props after a directive returns false without blocking children", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountDirectiveGate } = await import(moduleURL);
@@ -947,7 +951,7 @@ test("KumoDOM: stops remaining props after a directive returns false without blo
   });
 });
 
-test("KumoDOM: skips a kept subtree and commits lifecycle effects when its token changes", async () => {
+test("Axiu: skips a kept subtree and commits lifecycle effects when its token changes", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountLifecyclePanel } = await import(moduleURL);
@@ -1002,7 +1006,7 @@ test("KumoDOM: skips a kept subtree and commits lifecycle effects when its token
   });
 });
 
-test("KumoDOM: reorders keyed nodes without remounting and retires subtrees in postorder", async () => {
+test("Axiu: reorders keyed nodes without remounting and retires subtrees in postorder", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountLifecycleRows } = await import(moduleURL);
@@ -1044,7 +1048,7 @@ test("KumoDOM: reorders keyed nodes without remounting and retires subtrees in p
   });
 });
 
-test("KumoDOM: applies a registered k- directive before child reconciliation on every patch", async () => {
+test("Axiu: applies a registered ax- directive before child reconciliation on every patch", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountDirectiveFormatter } = await import(moduleURL);
@@ -1055,7 +1059,8 @@ test("KumoDOM: applies a registered k- directive before child reconciliation on 
         formatted: output.querySelector("strong") !== null,
         applied: output.getAttribute("data-format-applied"),
         attr: output.getAttribute("data-formatted"),
-        leaked: output.hasAttribute("k-contract-format"),
+        legacy: output.getAttribute("k-contract-format"),
+        leaked: output.hasAttribute("ax-contract-format"),
       });
       const mounted = read();
       state.label = "Skipped";
@@ -1067,16 +1072,16 @@ test("KumoDOM: applies a registered k- directive before child reconciliation on 
       return { mounted, kept, updated: read(), previous, retained: document.querySelector("#directive-format") === output };
     },
     expected: {
-      mounted: { text: "#Draft", formatted: true, applied: "#Draft", attr: "#Draft", leaked: false },
-      kept: { text: "#Draft", formatted: true, applied: "#Draft", attr: "#Draft", leaked: false },
-      updated: { text: "#Ready", formatted: true, applied: "#Ready", attr: "#Ready", leaked: false },
+      mounted: { text: "#Draft", formatted: true, applied: "#Draft", attr: "#Draft", legacy: "Draft", leaked: false },
+      kept: { text: "#Draft", formatted: true, applied: "#Draft", attr: "#Draft", legacy: "Draft", leaked: false },
+      updated: { text: "#Ready", formatted: true, applied: "#Ready", attr: "#Ready", legacy: "Ready", leaked: false },
       previous: [[true, null, null], [false, "Draft", "#Draft"]],
       retained: true,
     },
   });
 });
 
-test("KumoDOM: honors a directive that replaces the renderer of a compiled list", async () => {
+test("Axiu: honors a directive that replaces the renderer of a compiled list", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountDirectiveRepeater } = await import(moduleURL);
@@ -1102,7 +1107,7 @@ test("KumoDOM: honors a directive that replaces the renderer of a compiled list"
   });
 });
 
-test("KumoDOM: reconciles the collection replaced by a directive and reports the last applied rows", async () => {
+test("Axiu: reconciles the collection replaced by a directive and reports the last applied rows", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountDirectiveFilteredList } = await import(moduleURL);
@@ -1124,31 +1129,31 @@ test("KumoDOM: reconciles the collection replaced by a directive and reports the
   });
 });
 
-test("KumoDOM: removes attributes written before a late directive registration", async () => {
+test("Axiu: removes attributes written before a late directive registration", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountLateDirective } = await import(moduleURL);
       const { state, app, register } = mountLateDirective("#host");
       const omitted = document.querySelector("#directive-omitted");
       const consumed = document.querySelector("#directive-consumed");
-      const mounted = [omitted.getAttribute("k-contract-late"), consumed.getAttribute("k-contract-late-consumed")];
+      const mounted = [omitted.getAttribute("ax-contract-late"), consumed.getAttribute("ax-contract-late-consumed")];
       register();
       state.omit = true;
       app.update();
-      const afterRegistration = { omitted: omitted.hasAttribute("k-contract-late"),
-        consumed: consumed.hasAttribute("k-contract-late-consumed"), effect: consumed.getAttribute("data-consumed"),
+      const afterRegistration = { omitted: omitted.hasAttribute("ax-contract-late"),
+        consumed: consumed.hasAttribute("ax-contract-late-consumed"), effect: consumed.getAttribute("data-consumed"),
         retained: document.querySelector("#directive-omitted") === omitted && document.querySelector("#directive-consumed") === consumed };
-      consumed.setAttribute("k-contract-late-consumed", "Independent");
+      consumed.setAttribute("ax-contract-late-consumed", "Independent");
       state.omitConsumed = true;
       app.update();
-      return { mounted, afterRegistration, independent: consumed.getAttribute("k-contract-late-consumed") };
+      return { mounted, afterRegistration, independent: consumed.getAttribute("ax-contract-late-consumed") };
     },
     expected: { mounted: ["A", "B"], afterRegistration: { omitted: false, consumed: false, effect: "B", retained: true },
       independent: "Independent" },
   });
 });
 
-test("KumoDOM built-ins: k-html strips event attributes while rendering allowed markup", async () => {
+test("Axiu built-ins: ax-html strips event attributes while rendering allowed markup", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountHtmlPanel } = await import(moduleURL);
@@ -1182,7 +1187,7 @@ test("KumoDOM built-ins: k-html strips event attributes while rendering allowed 
   });
 });
 
-test("KumoDOM built-ins: k-html stays empty without native sanitization", async () => {
+test("Axiu built-ins: ax-html stays empty without native sanitization", async () => {
   await checkBoth({
     chromiumArgs: ["--disable-blink-features=SanitizerAPI"],
     scenario: async (moduleURL) => {
@@ -1198,7 +1203,7 @@ test("KumoDOM built-ins: k-html stays empty without native sanitization", async 
   });
 });
 
-test("KumoDOM built-ins: k-if retires a keyed row without disturbing its neighbors", async () => {
+test("Axiu built-ins: ax-if retires a keyed row without disturbing its neighbors", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountConditionalRows } = await import(moduleURL);
@@ -1255,7 +1260,7 @@ test("KumoDOM built-ins: k-if retires a keyed row without disturbing its neighbo
   });
 });
 
-test("KumoDOM built-ins: k-if retained patch cleans the previous DOM before a custom directive", async () => {
+test("Axiu built-ins: ax-if retained patch cleans the previous DOM before a custom directive", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountConditionalCleanup } = await import(moduleURL);
@@ -1271,7 +1276,7 @@ test("KumoDOM built-ins: k-if retained patch cleans the previous DOM before a cu
   });
 });
 
-test("KumoDOM built-ins: k-if cuts off later props and retires without repeating patch cleanup", async () => {
+test("Axiu built-ins: ax-if cuts off later props and retires without repeating patch cleanup", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountConditionalCleanup } = await import(moduleURL);
@@ -1294,7 +1299,7 @@ test("KumoDOM built-ins: k-if cuts off later props and retires without repeating
   });
 });
 
-test("KumoDOM: form defaults do not overwrite live edits", async () => {
+test("Axiu: form defaults do not overwrite live edits", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountFormDefaults } = await import(moduleURL);
@@ -1326,7 +1331,7 @@ test("KumoDOM: form defaults do not overwrite live edits", async () => {
   });
 });
 
-test("KumoDOM built-ins: k-show preserves the node and its input across visibility changes and k-keep", async () => {
+test("Axiu built-ins: ax-show preserves the node and its input across visibility changes and ax-keep", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountShowPanel } = await import(moduleURL);
@@ -1359,7 +1364,7 @@ test("KumoDOM built-ins: k-show preserves the node and its input across visibili
   });
 });
 
-test("KumoDOM built-ins: k-text retires JSX children and renders literal text including zero", async () => {
+test("Axiu built-ins: ax-text retires JSX children and renders literal text including zero", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountLiteralText } = await import(moduleURL);
@@ -1391,7 +1396,7 @@ test("KumoDOM built-ins: k-text retires JSX children and renders literal text in
   });
 });
 
-test("KumoDOM built-ins: k-text respects directive order and the false short circuit", async () => {
+test("Axiu built-ins: ax-text respects directive order and the false short circuit", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountOrderedText } = await import(moduleURL);
@@ -1412,7 +1417,7 @@ test("KumoDOM built-ins: k-text respects directive order and the false short cir
   });
 });
 
-test("KumoDOM built-ins: k-class replaces string and array classes and toggles mapped classes", async () => {
+test("Axiu built-ins: ax-class replaces string and array classes and toggles mapped classes", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountClassPanel } = await import(moduleURL);
@@ -1432,7 +1437,7 @@ test("KumoDOM built-ins: k-class replaces string and array classes and toggles m
   });
 });
 
-test("KumoDOM built-ins: k-ref clears an object ref when omitted or its node retires", async () => {
+test("Axiu built-ins: ax-ref clears an object ref when omitted or its node retires", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountObjectRef } = await import(moduleURL);
@@ -1458,7 +1463,7 @@ test("KumoDOM built-ins: k-ref clears an object ref when omitted or its node ret
   });
 });
 
-test("KumoDOM built-ins: k-ref releases a callback on replacement and removal", async () => {
+test("Axiu built-ins: ax-ref releases a callback on replacement and removal", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountCallbackRef } = await import(moduleURL);
@@ -1484,7 +1489,7 @@ test("KumoDOM built-ins: k-ref releases a callback on replacement and removal", 
   });
 });
 
-test("KumoDOM k-style: writes or removes the named declarations without restoring a base", async () => {
+test("Axiu ax-style: writes or removes the named declarations without restoring a base", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountStylePanel } = await import(moduleURL);
@@ -1519,7 +1524,7 @@ test("KumoDOM k-style: writes or removes the named declarations without restorin
   });
 });
 
-test("KumoDOM SVG: updates attributes without changing SVG and HTML insertion namespaces", async () => {
+test("Axiu SVG: updates attributes without changing SVG and HTML insertion namespaces", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountSvgDiagram, mountSvgContents } = await import(moduleURL);
@@ -1554,7 +1559,7 @@ test("KumoDOM SVG: updates attributes without changing SVG and HTML insertion na
   });
 });
 
-test("KumoDOM update control: preventUpdate skips both automatic renders for only the active event", async () => {
+test("Axiu update control: preventUpdate skips both automatic renders for only the active event", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { capabilityRuntime, mountActionPanel } = await import(moduleURL);
@@ -1585,7 +1590,7 @@ test("KumoDOM update control: preventUpdate skips both automatic renders for onl
   });
 });
 
-test("KumoDOM update control: debouncedUpdate coalesces each root's events and discards retired work", async () => {
+test("Axiu update control: debouncedUpdate coalesces each root's events and discards retired work", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { capabilityRuntime, mountActionPanel, waitForOutput } = await import(moduleURL);
@@ -1630,7 +1635,7 @@ test("KumoDOM update control: debouncedUpdate coalesces each root's events and d
   });
 });
 
-test("KumoDOM async callbacks: ignore settlement from an unmounted app after remount", async () => {
+test("Axiu async callbacks: ignore settlement from an unmounted app after remount", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountActionPanel } = await import(moduleURL);
@@ -1655,7 +1660,7 @@ test("KumoDOM async callbacks: ignore settlement from an unmounted app after rem
   });
 });
 
-test("KumoDOM async callbacks: publish sync and settled changes from a delegated keyed handler", async () => {
+test("Axiu async callbacks: publish sync and settled changes from a delegated keyed handler", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountSharedRows, waitForOutput } = await import(moduleURL);
@@ -1678,7 +1683,7 @@ test("KumoDOM async callbacks: publish sync and settled changes from a delegated
   });
 });
 
-test("KumoDOM async callbacks: publish the failure state when a delegated promise rejects", async () => {
+test("Axiu async callbacks: publish the failure state when a delegated promise rejects", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { mountActionPanel, waitForOutput } = await import(moduleURL);
@@ -1711,7 +1716,7 @@ test("KumoDOM async callbacks: publish the failure state when a delegated promis
   });
 });
 
-test("KumoDOM function hooks: reject registration outside a component render", async () => {
+test("Axiu function hooks: reject registration outside a component render", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { capabilityRuntime } = await import(moduleURL);
@@ -1733,7 +1738,7 @@ test("KumoDOM function hooks: reject registration outside a component render", a
   });
 });
 
-test("KumoDOM function hooks: retain keyed lifetimes through a move and clean each retired instance", async () => {
+test("Axiu function hooks: retain keyed lifetimes through a move and clean each retired instance", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { capabilityRuntime, mountHookedRows } = await import(moduleURL);
@@ -1776,7 +1781,7 @@ test("KumoDOM function hooks: retain keyed lifetimes through a move and clean ea
   });
 });
 
-test("KumoDOM function hooks: async onCreate publishes its result only to the current root", async () => {
+test("Axiu function hooks: async onCreate publishes its result only to the current root", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { capabilityRuntime, mountAsyncCreate, mountActionPanel, waitForOutput } = await import(moduleURL);
@@ -1811,7 +1816,7 @@ test("KumoDOM function hooks: async onCreate publishes its result only to the cu
   });
 });
 
-test("KumoDOM function hooks: async onCreate publishes the failure state after rejection", async () => {
+test("Axiu function hooks: async onCreate publishes the failure state after rejection", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
       const { capabilityRuntime, mountAsyncCreate, waitForOutput } = await import(moduleURL);
@@ -1834,7 +1839,7 @@ test("KumoDOM function hooks: async onCreate publishes the failure state after r
   });
 });
 
-test("KumoDOM: matches VanillaJS selection after removing a row", async () => {
+test("Axiu: matches VanillaJS selection after removing a row", async () => {
   const reference = new URL("../../vanillajs/", import.meta.url);
   const markup = (await readFile(new URL("index.html", reference), "utf8"))
     .replace(/<script\b[^>]*><\/script>/gi, "")
@@ -1842,7 +1847,7 @@ test("KumoDOM: matches VanillaJS selection after removing a row", async () => {
   await checkBoth({
     variants: [
       ["VanillaJS reference", await readFile(new URL("src/Main.js", reference), "utf8"), markup],
-      ["KumoDOM production", await readFile(join(packageRoot, "dist/main.js"), "utf8")],
+      ["Axiu production", await readFile(join(packageRoot, "dist/main.js"), "utf8")],
     ],
     scenario: async (moduleURL) => {
       await import(moduleURL);
@@ -1890,7 +1895,7 @@ test("KumoDOM: matches VanillaJS selection after removing a row", async () => {
   });
 });
 
-test("KumoDOM: benchmark view executes all actions without replacing retained rows", async () => {
+test("Axiu: benchmark view executes all actions without replacing retained rows", async () => {
   await checkBoth({
     variants: [["benchmark build", await readFile(join(packageRoot, "dist/main.js"), "utf8")]],
     scenario: async (moduleURL) => {

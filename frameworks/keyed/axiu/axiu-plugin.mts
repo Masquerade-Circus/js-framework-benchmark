@@ -22,7 +22,7 @@ function children(node: Ast): Ast[] {
 function compile(source: string, tree: Ast): string {
   const edits: { start: number; end: number; code: string }[] = [];
   const definitions: string[] = [];
-  let prefix = "$kumodom";
+  let prefix = "$axiu";
   while (source.includes(prefix)) {
     prefix += "$";
   }
@@ -43,7 +43,7 @@ function compile(source: string, tree: Ast): string {
 
   function repeat(node: Ast, jsxChild: boolean, canHoist: boolean) {
     const { name, attributes } = node.openingElement;
-    const loop = attributes.find((attr: Ast) => attr.name?.name === "k-for");
+    const loop = attributes.find((attr: Ast) => attr.name?.name === "ax-for");
     const inputs = children(node);
     const render = inputs[0]?.expression;
     if (!loop || name.type !== "JSXIdentifier" || !/^[a-z][a-z0-9]*$/.test(name.name) ||
@@ -52,7 +52,7 @@ function compile(source: string, tree: Ast): string {
     }
     // A directive on the container may replace the repeater before row reconciliation.
     if (attributes.some((attr: Ast) => attr.type !== "JSXAttribute" || attr.name.type !== "JSXIdentifier" ||
-        (attr.name.name.startsWith("k-") && attr !== loop && attr.name.name !== "k-keep"))) {
+        (attr.name.name.startsWith("ax-") && attr !== loop && attr.name.name !== "ax-keep"))) {
       return false;
     }
     const body = unwrap(render.body);
@@ -92,7 +92,7 @@ function compile(source: string, tree: Ast): string {
 
     function binding(owner: string, name: string | null, value: Ast) {
       let ref = -1;
-      if (name !== "k-keep") {
+      if (name !== "ax-keep") {
         ref = refs.indexOf(owner);
         if (ref < 0) ref = refs.push(owner) - 1;
       }
@@ -126,21 +126,21 @@ function compile(source: string, tree: Ast): string {
       let initialClass: { slot: number; value: string } | undefined;
       for (const attr of current.openingElement.attributes as Ast[]) {
         const name = attr.name?.name;
-        if (name === "k-keep" && attr.type === "JSXAttribute") {
+        if (name === "ax-keep" && attr.type === "JSXAttribute") {
           if (keep || staticKeep) return null;
           const value = expr(attr);
           if (!value && attr.value) return null;
           if (value) {
             keep = {slot: slots.length, start, end: -1};
             keeps.push(keep);
-            attrs.push(`"k-keep":${binding(owner, name, value)}`);
+            attrs.push(`"ax-keep":${binding(owner, name, value)}`);
           } else {
             staticKeep = true;
-            attrs.push('"k-keep":true');
+            attrs.push('"ax-keep":true');
           }
           continue;
         }
-        if (attr.type !== "JSXAttribute" || typeof name !== "string" || /^(is|children|k-)/.test(name)) {
+        if (attr.type !== "JSXAttribute" || typeof name !== "string" || /^(is|children|ax-)/.test(name)) {
           return null;
         }
         if (/^on/i.test(name) && name !== name.toLowerCase()) {
@@ -282,7 +282,7 @@ function compile(source: string, tree: Ast): string {
       }
       clone = `e0=>{${cloneRefs.join("")}return [${refs.join(",")}];}`;
     }
-    const bindWriters = slots.map((name, i) => name === "k-keep" ? "" : `const w${i}=w[${i}];`).join("");
+    const bindWriters = slots.map((name, i) => name === "ax-keep" ? "" : `const w${i}=w[${i}];`).join("");
     const writeSlot = (name: string | null, i: number, fresh = false) => {
       const value = `v${i}`;
       const prior = `p[${i}]`;
@@ -310,7 +310,7 @@ function compile(source: string, tree: Ast): string {
       return `const k${slot}=${parent ? `k${parent.slot}&&` : ""}!Object.is(p[${slot}],v[o+${slot}]);`;
     }).join("");
     const writes = guard + slots.map((name, i) => {
-      if (name === "k-keep") return "";
+      if (name === "ax-keep") return "";
       const write = writeSlot(name, i);
       // Context of shared delegated callbacks is refreshed even when visual bindings are skipped.
       if (/^on/i.test(name ?? "")) return write;
@@ -318,7 +318,7 @@ function compile(source: string, tree: Ast): string {
       return parent ? `if(k${parent.slot}){${write}}` : write;
     }).join("") + keeps.map(({slot}) => `if(k${slot})p[${slot}]=v[o+${slot}];`).join("");
     // Only clonable shapes receive the fresh flag. They have no previous DOM bindings.
-    const initialize = canClone && slots.length ? `if(f){${slots.map((name, i) => name === "k-keep" ? "" : writeSlot(name, i, true)).join("")}${
+    const initialize = canClone && slots.length ? `if(f){${slots.map((name, i) => name === "ax-keep" ? "" : writeSlot(name, i, true)).join("")}${
       keeps.map(({slot}) => `p[${slot}]=v[o+${slot}];`).join("")}return;}` : "";
     const apply = `w=>{${bindWriters}return ({nodes:n,values:p,bulk:b},v,o,e,f)=>{${initialize}${writes}};}`;
     definitions.push(`const ${shape}=${k}.defineBlock(d=>{${make.join("")}return {root:e0,nodes:[${refs.join(",")}]};},${q(slots)},${q(refSlots)},v=>${describe},${clone},${apply}${sharedCode});`);
@@ -333,7 +333,7 @@ function compile(source: string, tree: Ast): string {
     const offset = `${prefix}Offset`;
     // Read expressions once, in the same order as the block descriptor, before committing any rows.
     const collect = `(${read(render.params[0])},${b},${offset})=>{${local ? read(local) : ""}${values.map((value, i) => `${b}[${offset}+${i}]=${value};`).join("")}return (${read(key)});}`;
-    const region = `${k}.repeated(${q(name.name)},{${[...props, `${q("k-for")}:(${read(input)})`, `children:(${read(render)})`].join(",")}},` +
+    const region = `${k}.repeated(${q(name.name)},{${[...props, `${q("ax-for")}:(${read(input)})`, `children:(${read(render)})`].join(",")}},` +
       `{type:${q(tag)},shape:${shape},collect:${collect}})`;
     replace(node, jsxChild ? `{${region}}` : region);
     return true;
@@ -361,11 +361,11 @@ function compile(source: string, tree: Ast): string {
   for (const edit of edits.sort((a, b) => b.start - a.start || b.end - a.end)) {
     source = source.slice(0, edit.start) + edit.code + source.slice(edit.end);
   }
-  return `import * as ${k} from "kumodom/compiler-runtime";\n${definitions.join("\n")}\n${source}`;
+  return `import * as ${k} from "axiu/compiler-runtime";\n${definitions.join("\n")}\n${source}`;
 }
 
-export const kumodomPlugin: Plugin = {
-  name: "kumodom",
+export const axiuPlugin: Plugin = {
+  name: "axiu",
   setup(builder) {
     builder.onLoad({ filter: /\.tsx$/ }, async ({ path }) => {
       if (path.split(/[\\/]/).includes("node_modules")) {

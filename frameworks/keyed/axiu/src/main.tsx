@@ -1,4 +1,4 @@
-import { mount } from "./kumodom";
+import { mount } from "./axiu";
 import { store } from "./store";
 
 type Row = Readonly<(typeof store.data)[number]>;
@@ -17,10 +17,10 @@ function App() {
   return (
     <div id="main">
       <div class="container">
-        <div class="jumbotron" k-keep>
+        <div class="jumbotron" ax-keep>
           <div class="row">
             <div class="col-md-6">
-              <h1>KumoDOM-"keyed"</h1>
+              <h1>Axiu-"keyed"</h1>
             </div>
             <div class="col-md-6">
               <div class="row">
@@ -35,23 +35,23 @@ function App() {
           </div>
         </div>
         <table class="table table-hover table-striped test-data">
-          <tbody id="tbody" k-for={store.data}>
+          <tbody id="tbody" ax-for={store.data}>
             {(row: Row) => {
               const className = row.id === store.selected ? "danger" : "";
               return (
-                <tr k-keep={`${row.label}${className}`} key={row.id} class={className}>
-                  <td k-keep={row.id} class="col-md-1">
+                <tr ax-keep={`${row.label}${className}`} key={row.id} class={className}>
+                  <td ax-keep={row.id} class="col-md-1">
                     {row.id}
                   </td>
-                  <td k-keep={row.label} class="col-md-4" onclick={() => store.select(row.id)}>
+                  <td ax-keep={row.label} class="col-md-4" onclick={() => store.select(row.id)}>
                     <a>{row.label}</a>
                   </td>
-                  <td k-keep={row.id} class="col-md-1" onclick={() => store.delete(row.id)}>
-                    <a k-keep>
+                  <td ax-keep={row.id} class="col-md-1" onclick={() => store.delete(row.id)}>
+                    <a ax-keep>
                       <span class="glyphicon glyphicon-remove" aria-hidden="true"></span>
                     </a>
                   </td>
-                  <td k-keep class="col-md-6"></td>
+                  <td ax-keep class="col-md-6"></td>
                 </tr>
               );
             }}

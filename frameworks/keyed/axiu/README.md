@@ -1,6 +1,6 @@
-# KumoDOM
+# Axiu
 
-KumoDOM es un framework JSX/TSX **keyed** de uso general. En [js-framework-benchmark](../../../README.md), busca reducir el trabajo de renderizado sin cambiar el DOM, la identidad de los nodos ni el comportamiento exigido por la prueba.
+Axiu es un framework JSX/TSX **keyed** de uso general. Su núcleo actual se ejecuta en el DOM. SSR e hidratación forman parte de la [siguiente etapa](CAPACIDADES.md#siguiente-etapa-del-nucleo) hacia un framework isomórfico. En [js-framework-benchmark](../../../README.md), Axiu busca reducir el trabajo de renderizado sin cambiar el DOM, la identidad de los nodos ni el comportamiento exigido por la prueba.
 
 **Estado actual:** el runtime monta vistas TSX, reconcilia por clave y delega los eventos al destino de `mount`. El build genera `dist/main.js`. Las comprobaciones de identidad y CSP que se citan abajo corresponden a un build anterior. El [estado y rendimiento](ESTADO-Y-RENDIMIENTO.md) reúne las mediciones frente a VanillaJS e Inferno, el diagnóstico y los pasos siguientes. La ejecución completa de `rebuild-ci` y la meta de superar a Inferno siguen abiertas.
 
@@ -21,15 +21,15 @@ El alcance actual incluye el motor keyed, las actualizaciones tras eventos deleg
 - Cada fila usa su identificador como clave, nunca su posición. Los identificadores comienzan en `1` al cargar la página y siguen aumentando. Al reordenar se mueven los mismos `<tr>`. Al eliminar se retira el nodo correspondiente. Al reemplazar las filas por claves nuevas se crean nodos nuevos.
 - La aplicación conserva la estructura, los IDs, las clases y los atributos `aria-hidden` de la referencia. Usa `/css/currentStyle.css` y conserva la precarga del icono de eliminación indicada en las [reglas de contribución](../../../README.md#44-submitting-your-implementation).
 - La aplicación declara la vista y cambia el estado. Las mutaciones del DOM ocurren en el motor mediante mecanismos reutilizables, sin rutas que detecten el runner o dependan de los tamaños de la prueba. La selección se guarda como un solo ID para toda la tabla.
-- La aplicación evita la manipulación manual del DOM, la delegación explícita de eventos y `requestAnimationFrame` para acciones concretas. KumoDOM [delega los eventos al destino del montaje](CAPACIDADES.md#eventos-delegados) como parte de su funcionamiento normal.
+- La aplicación evita la manipulación manual del DOM, la delegación explícita de eventos y `requestAnimationFrame` para acciones concretas. Axiu [delega los eventos al destino del montaje](CAPACIDADES.md#eventos-delegados) como parte de su funcionamiento normal.
 
 ## Motor y límites de la especialización
 
-El pase de KumoDOM genera código de montaje y escritores para bloques nativos de forma fija dentro de `k-for`. El compilador toma la clave y los enlaces de las expresiones del JSX, sin exigir campos concretos ni claves consecutivas. Las formas abiertas usan el runtime JSX genérico. El motor reconcilia por clave y valor, incluso si la aplicación modifica los datos en sitio. La selección certificada y el registro de escrituras certificadas se retiraron. El [documento del motor](VIABILIDAD-DEL-MOTOR.md#implementacion-actual) distingue las rutas vigentes de sus antecedentes.
+El pase de Axiu genera código de montaje y escritores para bloques nativos de forma fija dentro de `ax-for`. El compilador toma la clave y los enlaces de las expresiones del JSX, sin exigir campos concretos ni claves consecutivas. Las formas abiertas usan el runtime JSX genérico. El motor reconcilia por clave y valor, incluso si la aplicación modifica los datos en sitio. La selección certificada y el registro de escrituras certificadas se retiraron. El [documento del motor](VIABILIDAD-DEL-MOTOR.md#implementacion-actual) distingue las rutas vigentes de sus antecedentes.
 
 Para las listas mutables de forma fija, el compilador recoge las claves y los enlaces en un búfer plano que reutiliza la región. Si las claves y la forma coinciden por posición, cada fila usa su registro montado sin reconstruir el índice. Si cambia la estructura, el reconciliador consume el mismo búfer y valida las claves antes de tocar las filas. Los escritores comparan los escalares con lo aplicado. Los enlaces mutables se siguen revisando, aunque los [callbacks con capturas conservables](#callbacks-delegados-compartidos) ya no se recrean por fila.
 
-Un bloque compilado admite hijos dinámicos que producen texto o JSX. Si una directiva sustituye el renderizador de `k-for` y la lista pasa al runtime genérico, KumoDOM conserva el nodo de cada fila que mantiene su clave, tipo y ámbito de hermanos.
+Un bloque compilado admite hijos dinámicos que producen texto o JSX. Si una directiva sustituye el renderizador de `ax-for` y la lista pasa al runtime genérico, Axiu conserva el nodo de cada fila que mantiene su clave, tipo y ámbito de hermanos.
 
 ### Identidad y movimiento
 
@@ -79,22 +79,22 @@ En un reordenamiento arbitrario de las mismas `n` claves, si cada movimiento rec
 Con Node.js 22.18 o posterior, desde la raíz del repositorio:
 
 ```sh
-npm --prefix frameworks/keyed/kumodom ci
-npm --prefix frameworks/keyed/kumodom run typecheck
-npm --prefix frameworks/keyed/kumodom run build-prod
+npm --prefix frameworks/keyed/axiu ci
+npm --prefix frameworks/keyed/axiu run typecheck
+npm --prefix frameworks/keyed/axiu run build-prod
 systemd-run --user --wait --pipe --same-dir \
   -p MemoryMax=1000000000 -p MemorySwapMax=0 -p OOMPolicy=kill -- \
   /usr/bin/env PATH="$PATH" TMPDIR="$PWD/tmp" CHROME_DUMP_BINARY=/usr/bin/google-chrome \
-  node --test frameworks/keyed/kumodom/tests/browser-contract.test.mjs
+  node --test frameworks/keyed/axiu/tests/browser-contract.test.mjs
 ```
 
-El modo `CHROME_DUMP_BINARY` ejecuta Chrome headless con un perfil temporal y deja que termine tras capturar el DOM. Los casos de paneles comparan el mismo TSX con y sin el pase de KumoDOM. El caso del benchmark carga el bundle de producción y comprueba sus acciones, la identidad de las filas retenidas, la selección y los `aria-hidden` requeridos. La prueba con `MutationObserver` verifica escrituras del DOM.
+El modo `CHROME_DUMP_BINARY` ejecuta Chrome headless con un perfil temporal y deja que termine tras capturar el DOM. Los casos de paneles comparan el mismo TSX con y sin el pase de Axiu. El caso del benchmark carga el bundle de producción y comprueba sus acciones, la identidad de las filas retenidas, la selección y los `aria-hidden` requeridos. La prueba con `MutationObserver` verifica escrituras del DOM.
 
 Si dos propiedades JSX de un mismo elemento escriben el mismo atributo HTML, el compilador deja el bloque en la ruta genérica para conservar el orden de escritura. La regresión cubre `class` y `className`, variantes de mayúsculas y la combinación de una clase dinámica con otra estática.
 
-La [prueba diferencial](tests/browser-contract.test.mjs) ejecuta los mismos clics en VanillaJS y en el bundle de KumoDOM. Actualizar etiquetas o anexar conserva el resaltado visible, incluso tras intercambiar filas. Al eliminar otra fila, se quita ese resaltado, a menos que se haya seleccionado una fila de nuevo después de la actualización o del anexo. Eliminar la fila seleccionada siempre quita el resaltado.
+La [prueba diferencial](tests/browser-contract.test.mjs) ejecuta los mismos clics en VanillaJS y en el bundle de Axiu. Actualizar etiquetas o anexar conserva el resaltado visible, incluso tras intercambiar filas. Al eliminar otra fila, se quita ese resaltado, a menos que se haya seleccionado una fila de nuevo después de la actualización o del anexo. Eliminar la fila seleccionada siempre quita el resaltado.
 
-En Linux, con Node.js `24.18.0` y Chrome `157.0.8103.50`, el build, el typecheck y `node --check dist/main.js` terminaron con código `0`. Pasaron **12 de 12** casos de navegador. La [unidad que ejecutó build, tipos y pruebas](../../../tmp/kumodom-shared-handlers-pkMfSB/browser-contract.log) registró un pico de 396.2 MiB sin swap. El SHA-256 de `dist/main.js` verificado es `125d0515fb0b1e45b1d70a1d2c14275a654f38b2498a0c97ac32b8d7c731facc`.
+En una corrida histórica de KumoDOM en Linux, con Node.js `24.18.0` y Chrome `157.0.8103.50`, el build, el typecheck y `node --check dist/main.js` terminaron con código `0`. Pasaron **12 de 12** casos de navegador. La [unidad que ejecutó build, tipos y pruebas](../../../tmp/kumodom-shared-handlers-pkMfSB/browser-contract.log) registró un pico de 396.2 MiB sin swap. El SHA-256 de `dist/main.js` verificado es `125d0515fb0b1e45b1d70a1d2c14275a654f38b2498a0c97ac32b8d7c731facc`.
 
 ### Perfil histórico de la selección certificada
 
@@ -113,18 +113,18 @@ En ese build, el límite se aplicaba por región. Los dos ámbitos compartían l
 Primero se comprueba el comportamiento y la identidad de los nodos. Cuando la implementación esté completa, desde la raíz del repositorio:
 
 ```sh
-npm run rebuild-ci keyed/kumodom
+npm run rebuild-ci keyed/axiu
 ```
 
 La comprobación `keyed`, CSP y la medición se ejecutan por separado. Para cada caso, inicia el servidor en loopback dentro del mismo cgroup que el comando correspondiente y conserva el sandbox. El ejemplo de medición selecciona un solo framework y una sola operación:
 
 ```sh
 npm --prefix webdriver-ts run isKeyed -- --headless true \
-  --chromeBinary /usr/bin/google-chrome keyed/kumodom
+  --chromeBinary /usr/bin/google-chrome keyed/axiu
 npm --prefix webdriver-ts run checkCSP -- --headless true \
-  --chromeBinary /usr/bin/google-chrome keyed/kumodom
+  --chromeBinary /usr/bin/google-chrome keyed/axiu
 HOST=127.0.0.1 npm run bench -- --runner puppeteer --headless true \
-  --chromeBinary /usr/bin/google-chrome --framework keyed/kumodom --benchmark 01_
+  --chromeBinary /usr/bin/google-chrome --framework keyed/axiu --benchmark 01_
 ```
 
 Con el servidor real del benchmark en loopback y Chrome `157.0.8103.50`, [`isKeyed`](../../../tmp/kumodom-shared-handlers-pkMfSB/isKeyed.log) clasificó a KumoDOM como keyed en reemplazo, eliminación e intercambio. [`checkCSP`](../../../tmp/kumodom-shared-handlers-pkMfSB/checkCSP.log) terminó con código `0` y registró `[]` violaciones. El wrapper `rebuild-ci` sigue pendiente. La ejecución anterior llegó a `40_sizes`, donde Chrome rechazó la configuración del sandbox SUID.
@@ -208,4 +208,4 @@ Mientras recoge las claves y los enlaces de un bloque de forma fija, el motor co
 
 En el [diagnóstico de eliminación](../../../tmp/kumodom-single-remove-i2wgjZ/remove-kumodom.log), la mediana sin layout bajó de **0.725 a 0.575 ms por acción** (21 %), con 11 muestras por caso. Los controles de [selección](../../../tmp/kumodom-single-remove-i2wgjZ/select-kumodom.log) e [intercambio](../../../tmp/kumodom-single-remove-i2wgjZ/swap-kumodom.log) dieron 0.088 y 0.396 ms. La [matriz anterior](../../../tmp/kumodom-no-layout-matrix-4qJtnf/) conserva las referencias y las muestras de partida. Este diagnóstico no sustituye el benchmark oficial.
 
-En el bundle actual pasaron [build, tipos, sintaxis y los ocho casos de navegador afectados](../../../tmp/kumodom-single-remove-i2wgjZ/contract-after.log), además de [`isKeyed`](../../../tmp/kumodom-single-remove-i2wgjZ/isKeyed.log) y [`checkCSP`](../../../tmp/kumodom-single-remove-i2wgjZ/checkCSP.log), bajo el límite de 500 MB sin swap.
+En ese bundle de KumoDOM pasaron [build, tipos, sintaxis y los ocho casos de navegador afectados](../../../tmp/kumodom-single-remove-i2wgjZ/contract-after.log), además de [`isKeyed`](../../../tmp/kumodom-single-remove-i2wgjZ/isKeyed.log) y [`checkCSP`](../../../tmp/kumodom-single-remove-i2wgjZ/checkCSP.log), bajo el límite de 500 MB sin swap.

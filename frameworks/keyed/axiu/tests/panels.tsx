@@ -1,10 +1,10 @@
-import { directive, mount } from "../src/kumodom";
+import { directive, mount } from "../src/axiu";
 import type { Props, View } from "../src/jsx-runtime";
 
 type StatusRow = { id: number; label: string };
 const statuses = [{ id: 1, label: "Ready" }, { id: 2, label: "Ready" }];
 function StatusList() {
-  return <section k-for={statuses}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
+  return <section ax-for={statuses}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
 }
 
 const firstStatusHost = document.createElement("div");
@@ -23,7 +23,7 @@ export function receiveStatuses() {
 
 const readings: StatusRow[] = [{ id: 10, label: "North" }, { id: 20, label: "South" }, { id: 30, label: "West" }];
 function ReadingList() {
-  return <section k-for={readings}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
+  return <section ax-for={readings}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
 }
 const readingHost = document.createElement("div");
 const readingView = mount(readingHost, ReadingList);
@@ -47,7 +47,7 @@ export function noteReading(index: number) {
 
 const escapedRows = [{ id: 1, label: "Ready" }];
 export function EscapingList() {
-  return <section k-for={escapedRows}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
+  return <section ax-for={escapedRows}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
 }
 
 export function recordEscapingWrite() {
@@ -66,13 +66,13 @@ directive("contract-expose-rows", (rename, { children }) => {
     if (typeof list !== "object" || list === null || !("props" in list)) {
       throw new TypeError("Expected the repeated child");
     }
-    (list.props["k-for"] as StatusRow[])[1].label = "Renamed through the directive";
+    (list.props["ax-for"] as StatusRow[])[1].label = "Renamed through the directive";
   }
 });
 function DirectiveWriteList() {
   return (
-    <main k-contract-expose-rows={exposedState.rename}>
-      <section k-for={exposedRows}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>
+    <main ax-contract-expose-rows={exposedState.rename}>
+      <section ax-for={exposedRows}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>
     </main>
   );
 }
@@ -120,7 +120,7 @@ export function mountPanels({ target, size = 3 }: { target: string | HTMLElement
           Record batch
         </button>
         <output id="total">{state.total}</output>
-        <section id="panels" k-for={state.panels}>
+        <section id="panels" ax-for={state.panels}>
           {(panel: Panel) => (
             <button
               key={panel.id}
@@ -135,14 +135,14 @@ export function mountPanels({ target, size = 3 }: { target: string | HTMLElement
             </button>
           )}
         </section>
-        <section id="secondary-panels" k-for={state.secondaryPanels}>
+        <section id="secondary-panels" ax-for={state.secondaryPanels}>
           {(panel: Panel) => (
             <button key={panel.id} type="button" onclick={() => { state.secondaryClicks++; }}>
               {panel.label}
             </button>
           )}
         </section>
-        <section id="details" k-for={state.details}>
+        <section id="details" ax-for={state.details}>
           {(detail: (typeof state.details)[number]) =>
             detail.article ? (
               <article key={detail.id}>{detail.label}: {state.notice}</article>
@@ -187,14 +187,14 @@ export function mountFrozenPanels({ target, size }: { target: string | HTMLEleme
     return (
       <main>
         <button id="activate" onclick={() => { state.active = state.requested; }}>Activate panel</button>
-        <section id="frozen-panels" k-for={state.panels}>
+        <section id="frozen-panels" ax-for={state.panels}>
           {(panel: Readonly<Panel>) => (
             <article key={panel.id} data-panel={panel.id} aria-current={panel.id === state.active ? "true" : "false"}>
               {panel.label}
             </article>
           )}
         </section>
-        <aside id="frozen-summary" k-for={state.sections}>
+        <aside id="frozen-summary" ax-for={state.sections}>
           {(panel: { readonly id: number }) => (
             <output key={panel.id} data-summary={panel.id} aria-current={panel.id === state.active ? "true" : "false"} />
           )}
@@ -216,17 +216,17 @@ export function mountPanelsWithCompetingClasses(target: string) {
     return (
       <main>
         <button id="switch-panel" onclick={() => { state.active = state.active === 1 ? 2 : 1; }}>Switch panel</button>
-        <section id="aliases" k-for={state.panels}>
+        <section id="aliases" ax-for={state.panels}>
           {(panel: Readonly<Panel>) => (
             <article key={panel.id} class={panel.id === state.active ? "active" : ""} className={panel.label} />
           )}
         </section>
-        <section id="case-variants" k-for={state.panels}>
+        <section id="case-variants" ax-for={state.panels}>
           {(panel: Readonly<Panel>) => (
             <article key={panel.id} class={panel.id === state.active ? "active" : ""} CLASS={panel.label} />
           )}
         </section>
-        <section id="static-class" k-for={state.panels}>
+        <section id="static-class" ax-for={state.panels}>
           {(panel: Readonly<Panel>) => (
             <article key={panel.id} className={panel.id === state.active ? "active" : ""} class="persistent" />
           )}
@@ -268,7 +268,7 @@ const sharedRows = {
 
 function SharedRows() {
   return (
-    <section id="shared-rows" k-for={sharedRows.panels}>
+    <section id="shared-rows" ax-for={sharedRows.panels}>
       {(panel: Panel) => (
         <article key={panel.id} onclick={() => sharedRows.inspect(panel.label)}>
           <button type="button" onclick={() => sharedRows.record(panel.label)}>{panel.label}</button>
@@ -290,7 +290,7 @@ export function mountRowsWithLocalReceiver(target: string) {
     const version = phase;
     const sharedRows = { record: (label: string) => seen.push(`${version}:${label}`) };
     return (
-      <section k-for={rows}>
+      <section ax-for={rows}>
         {(row: Panel) => <button key={row.id} onclick={() => sharedRows.record(row.label)}>{row.label}</button>}
       </section>
     );
@@ -303,9 +303,9 @@ export function mountNestedPanels(target: string) {
   const panels = [{ id: 1, label: "First" }, { id: 2, label: "Second" }];
   const seen: number[] = [];
   const app = mount(target, () => (
-    <section k-for={panels}>
+    <section ax-for={panels}>
       {(panel: Panel) => (
-        <article key={panel.id}>
+        <article key={panel.id} k-text={panel.label}>
           <header><span>Panel</span></header>
           <div data-panel={panel.id}><span>{panel.label}</span> / <b>{panel.id}</b></div>
           <a data-open={panel.id} onclick={() => seen.push(panel.id)}>{panel.label}</a>
@@ -325,7 +325,7 @@ export function mountPreparedRows(target: string) {
     { id: 3, content: "Texto", selected: false },
   ];
   const app = mount(target, () => (
-    <section k-for={rows}>
+    <section ax-for={rows}>
       {(row: (typeof rows)[number]) => <article class={row.selected ? "danger" : ""} key={row.id}>
         <span>{row.content}</span>
         <aside class={row.selected ? "danger" : undefined} />
@@ -348,8 +348,8 @@ export function mountDirectiveGate(target: string) {
     dom.setAttribute("data-followed", String(value));
   });
   const app = mount(target, () => (
-    <section id="directive-gate" data-before={state.label} k-contract-gate={state.blocked}
-      k-contract-follow={state.label} data-after={state.label}>
+    <section id="directive-gate" data-before={state.label} ax-contract-gate={state.blocked}
+      ax-contract-follow={state.label} data-after={state.label}>
       <span>{state.label}</span>
     </section>
   ));
@@ -362,7 +362,7 @@ export function mountDirectiveFormatter(target: string) {
   directive("contract-format", (value, vnode, oldProps) => {
     previous.push([oldProps == null, oldProps?.["data-label"] ?? null, oldProps?.["data-formatted"] ?? null]);
     const formatted = `${value}${vnode.props["data-label"]}`;
-    vnode.props["k-contract-format-output"] = formatted;
+    vnode.props["ax-contract-format-output"] = formatted;
     vnode.props["data-formatted"] = formatted;
     vnode.children = [<strong>{formatted}</strong>];
   });
@@ -370,8 +370,8 @@ export function mountDirectiveFormatter(target: string) {
     dom.setAttribute("data-format-applied", String(value));
   });
   const app = mount(target, () => (
-    <output id="directive-format" k-keep={state.keep} data-label={state.label} k-contract-format="#"
-      k-contract-format-output="Unformatted" data-formatted="Unformatted">Unformatted</output>
+    <output id="directive-format" ax-keep={state.keep} data-label={state.label} k-contract-format={state.label}
+      ax-contract-format="#" ax-contract-format-output="Unformatted" data-formatted="Unformatted">Unformatted</output>
   ));
   return { state, app, previous };
 }
@@ -392,8 +392,8 @@ export function mountDirectiveRepeater(target: string) {
     }
   });
   const app = mount(target, () => (
-    <section k-contract-repeater={state.mode}>
-      <ul id="directive-repeater" k-for={rows}>{(row: Panel) => <li key={row.id}>{row.label}</li>}</ul>
+    <section ax-contract-repeater={state.mode}>
+      <ul id="directive-repeater" ax-for={rows}>{(row: Panel) => <li key={row.id}>{row.label}</li>}</ul>
     </section>
   ));
   return { state, app };
@@ -405,12 +405,12 @@ export function mountDirectiveFilteredList(target: string) {
   const previous: number[][] = [];
   directive("contract-filter", (excluded, { props }, oldProps) => {
     if (oldProps) {
-      previous.push((oldProps["k-for"] as Panel[]).map(row => row.id));
+      previous.push((oldProps["ax-for"] as Panel[]).map(row => row.id));
     }
-    props["k-for"] = (props["k-for"] as Panel[]).filter(row => row.id !== excluded);
+    props["ax-for"] = (props["ax-for"] as Panel[]).filter(row => row.id !== excluded);
   });
   const app = mount(target, () => (
-    <ul id="directive-filter" k-contract-filter={state.exclude} k-for={rows}>
+    <ul id="directive-filter" ax-contract-filter={state.exclude} ax-for={rows}>
       {(row: Panel) => <li key={row.id}>{row.label}</li>}
     </ul>
   ));
@@ -421,8 +421,8 @@ export function mountLateDirective(target: string) {
   const state = { omit: false, omitConsumed: false };
   const app = mount(target, () => (
     <section>
-      <output id="directive-omitted" {...(state.omit ? {} : { "k-contract-late": "A" })} />
-      <output id="directive-consumed" {...(state.omitConsumed ? {} : { "k-contract-late-consumed": "B" })} />
+      <output id="directive-omitted" {...(state.omit ? {} : { "ax-contract-late": "A" })} />
+      <output id="directive-consumed" {...(state.omitConsumed ? {} : { "ax-contract-late-consumed": "B" })} />
     </section>
   ));
   function register() {
@@ -446,17 +446,17 @@ export function mountLifecyclePanel(target: string) {
   const app = mount(target, () => (
     <main>
       {state.visible ? (
-        <section id="lifecycle-panel" k-keep={state.keep} data-revision={state.revision}
-          k-create={({ dom }: MountedVNode) => {
+        <section id="lifecycle-panel" ax-keep={state.keep} data-revision={state.revision}
+          ax-create={({ dom }: MountedVNode) => {
             record({ phase: "create", dom });
             return () => record({ phase: "release-create", dom });
           }}
-          k-update={({ dom }: MountedVNode, oldProps: Props) => {
+          ax-update={({ dom }: MountedVNode, oldProps: Props) => {
             record({ phase: "update", dom, previous: oldProps["data-revision"] });
             return () => record({ phase: "release-update", dom });
           }}
-          k-cleanup={({ dom }: MountedVNode) => record({ phase: "cleanup", dom })}
-          k-remove={({ dom }: MountedVNode) => record({ phase: "remove", dom })}>
+          ax-cleanup={({ dom }: MountedVNode) => record({ phase: "cleanup", dom })}
+          ax-remove={({ dom }: MountedVNode) => record({ phase: "remove", dom })}>
           {state.expanded ? [<span key="first">First</span>, <span key="second">Second</span>] : null}
         </section>
       ) : null}
@@ -470,7 +470,7 @@ export function mountLifecycleRows(target: string) {
   const state = { rows: [{ id: 1, label: "First" }, { id: 2, label: "Second" }] };
   const events: [number, string, boolean, boolean][] = [];
   const app = mount(target, () => (
-    <section id="lifecycle-rows" k-for={state.rows}>
+    <section id="lifecycle-rows" ax-for={state.rows}>
       {(row: Panel) => {
         function record({ phase, dom }: { phase: string; dom: Element }) {
           const rowMounted = dom.ownerDocument.querySelector(`[data-lifecycle-row="${row.id}"]`) !== null;
@@ -478,11 +478,11 @@ export function mountLifecycleRows(target: string) {
         }
         return (
           <article key={row.id} data-lifecycle-row={row.id}
-            k-create={({ dom }: MountedVNode) => record({ phase: "create", dom })}
-            k-cleanup={({ dom }: MountedVNode) => record({ phase: "cleanup-row", dom })}
-            k-remove={({ dom }: MountedVNode) => record({ phase: "remove-row", dom })}>
-            <span k-cleanup={({ dom }: MountedVNode) => record({ phase: "cleanup-child", dom })}
-              k-remove={({ dom }: MountedVNode) => record({ phase: "remove-child", dom })}>{row.label}</span>
+            ax-create={({ dom }: MountedVNode) => record({ phase: "create", dom })}
+            ax-cleanup={({ dom }: MountedVNode) => record({ phase: "cleanup-row", dom })}
+            ax-remove={({ dom }: MountedVNode) => record({ phase: "remove-row", dom })}>
+            <span ax-cleanup={({ dom }: MountedVNode) => record({ phase: "cleanup-child", dom })}
+              ax-remove={({ dom }: MountedVNode) => record({ phase: "remove-child", dom })}>{row.label}</span>
           </article>
         );
       }}
@@ -497,17 +497,17 @@ export function mountConditionalRows(target: string) {
   };
   const events: [string, boolean][] = [];
   const app = mount(target, () => (
-    <ul k-for={state.rows}>
+    <ul ax-for={state.rows}>
       {(row: (typeof state.rows)[number]) => (
-        <li key={row.id} data-row={row.id} k-if={row.visible}>
+        <li key={row.id} data-row={row.id} ax-if={row.visible}>
           <span
-            k-create={({ dom }: MountedVNode) => {
+            ax-create={({ dom }: MountedVNode) => {
               if (row.id === 2) {
                 events.push(["create", dom.isConnected]);
                 return () => events.push(["release", dom.isConnected]);
               }
             }}
-            k-remove={({ dom }: MountedVNode) => {
+            ax-remove={({ dom }: MountedVNode) => {
               if (row.id === 2) {
                 events.push(["remove", dom.isConnected]);
               }
@@ -526,16 +526,16 @@ export function mountConditionalCleanup(target: string) {
   directive("contract-conditional-cleanup", (_, { dom, props }) => {
     const label = dom.getAttribute("data-state");
     events.push(`directive:${label}`);
-    props["k-if"] = label !== "retire";
+    props["ax-if"] = label !== "retire";
   });
   directive("contract-after-condition", () => { events.push("after-condition"); });
   const app = mount(target, () => (
-    <section id="conditional-cleanup" data-state={state.label} k-contract-conditional-cleanup k-if={true}
-      k-contract-after-condition data-after={state.label}
-      k-cleanup={({ dom }) => { events.push(`parent-cleanup:${dom.getAttribute("data-state")}:${dom.isConnected}`); }}
-      k-remove={({ dom }) => { events.push(`parent-remove:${dom.isConnected}`); }}>
-      <span k-keep k-cleanup={({ dom }) => { events.push(`child-cleanup:${dom.isConnected}`); }}
-        k-remove={({ dom }) => { events.push(`child-remove:${dom.isConnected}`); }}>Child</span>
+    <section id="conditional-cleanup" data-state={state.label} ax-contract-conditional-cleanup ax-if={true}
+      ax-contract-after-condition data-after={state.label}
+      ax-cleanup={({ dom }) => { events.push(`parent-cleanup:${dom.getAttribute("data-state")}:${dom.isConnected}`); }}
+      ax-remove={({ dom }) => { events.push(`parent-remove:${dom.isConnected}`); }}>
+      <span ax-keep ax-cleanup={({ dom }) => { events.push(`child-cleanup:${dom.isConnected}`); }}
+        ax-remove={({ dom }) => { events.push(`child-remove:${dom.isConnected}`); }}>Child</span>
     </section>
   ));
   return { state, app, events };
@@ -544,7 +544,7 @@ export function mountConditionalCleanup(target: string) {
 export function mountShowPanel(target: string) {
   const state = { keep: 0, visible: false };
   const app = mount(target, () => (
-    <section id="show-panel" k-keep={state.keep} k-show={state.visible}>
+    <section id="show-panel" ax-keep={state.keep} ax-show={state.visible}>
       <label>Draft <input type="text" /></label>
     </section>
   ));
@@ -555,7 +555,7 @@ export function mountFormDefaults(target: string) {
   const row = { id: 1, value: "Initial" as string | null, checked: true, selected: true };
   const rows = [row];
   const app = mount(target, () => (
-    <div k-for={rows}>{(item: typeof row) => (
+    <div ax-for={rows}>{(item: typeof row) => (
       <form key={item.id}>
         <input type="text" value={item.value} />
         <input type="checkbox" checked={item.checked} />
@@ -570,8 +570,8 @@ export function mountLiteralText(target: string) {
   const state = { useText: false, text: "<strong>Plain text</strong>" as string | number };
   const retired: boolean[] = [];
   const app = mount(target, () => (
-    <div id="literal-text" {...(state.useText ? { "k-text": state.text } : {})}>
-      <em k-remove={({ dom }: MountedVNode) => { retired.push(!dom.isConnected); }}>JSX child</em>
+    <div id="literal-text" {...(state.useText ? { "ax-text": state.text } : {})}>
+      <em ax-remove={({ dom }: MountedVNode) => { retired.push(!dom.isConnected); }}>JSX child</em>
     </div>
   ));
   return { state, app, retired };
@@ -583,12 +583,12 @@ export function mountOrderedText(target: string) {
     if (blocked === true) {
       return false;
     }
-    props["k-text"] = `Formatted: ${props["k-text"]}`;
+    props["ax-text"] = `Formatted: ${props["ax-text"]}`;
   });
   const app = mount(target, () => (
     <section>
-      <output id="text-before-gate" k-text={state.label} k-contract-order-text={state.blocked}>Fallback</output>
-      <output id="text-after-gate" k-contract-order-text={state.blocked} k-text={state.label}>Fallback</output>
+      <output id="text-before-gate" ax-text={state.label} ax-contract-order-text={state.blocked}>Fallback</output>
+      <output id="text-after-gate" ax-contract-order-text={state.blocked} ax-text={state.label}>Fallback</output>
     </section>
   ));
   return { state, app };
@@ -598,9 +598,9 @@ export function mountClassPanel(target: string) {
   const state = { text: "alpha beta", tokens: ["gamma", "delta"], selected: true, pending: false };
   const app = mount(target, () => (
     <section>
-      <output id="class-string" k-class={state.text}>String</output>
-      <output id="class-array" k-class={state.tokens}>Array</output>
-      <output id="class-map" class="base" k-class={{ selected: state.selected, pending: () => state.pending }}>Map</output>
+      <output id="class-string" ax-class={state.text}>String</output>
+      <output id="class-array" ax-class={state.tokens}>Array</output>
+      <output id="class-map" class="base" ax-class={{ selected: state.selected, pending: () => state.pending }}>Map</output>
     </section>
   ));
   return { state, app };
@@ -610,7 +610,7 @@ export function mountHtmlPanel(target: string) {
   // Empty event attributes carry no code, even if the sanitizer leaves them in place.
   const state = { markup: '<strong onclick="">First <em>item</em></strong>' };
   const app = mount(target, () => (
-    <div id="html-panel" k-html={state.markup}><span>JSX fallback</span></div>
+    <div id="html-panel" ax-html={state.markup}><span>JSX fallback</span></div>
   ));
   return { state, app };
 }
@@ -619,7 +619,7 @@ export function mountObjectRef(target: string) {
   const ref = { current: null as Element | null };
   const state = { assigned: true, visible: true };
   const app = mount(target, () => (
-    <output id="object-ref" k-if={state.visible} {...(state.assigned ? { "k-ref": ref } : {})}>Value</output>
+    <output id="object-ref" ax-if={state.visible} {...(state.assigned ? { "ax-ref": ref } : {})}>Value</output>
   ));
   return { state, app, ref };
 }
@@ -638,7 +638,7 @@ export function mountCallbackRef(target: string) {
   const first = (dom: Element | null, vnode: MountedVNode) => record({ label: "first", dom, vnode });
   const second = (dom: Element | null, vnode: MountedVNode) => record({ label: "second", dom, vnode });
   const app = mount(target, () => state.visible ? (
-    <output id="callback-ref" k-ref={state.second ? second : first}>{state.label}</output>
+    <output id="callback-ref" ax-ref={state.second ? second : first}>{state.label}</output>
   ) : null);
   return { state, app, events };
 }
@@ -667,16 +667,16 @@ export function mountUnmountResources({ target, onCleanup }: { target: string; o
     renders++;
     return (
       <>
-        <section id="unmount-resources" k-ref={ref}
-          k-create={({ dom }) => {
+        <section id="unmount-resources" ax-ref={ref}
+          ax-create={({ dom }) => {
             observer.observe(dom, { attributes: true, attributeFilter: ["data-probe"] });
             return () => { releases++; observer.disconnect(); };
           }}
-          k-cleanup={({ dom }) => { lifecycle.push(["parent cleanup", dom.isConnected]); }}
-          k-remove={({ dom }) => { lifecycle.push(["parent remove", dom.isConnected]); }}>
-          <span k-keep k-ref={childRef}
-            k-cleanup={({ dom }) => { lifecycle.push(["child cleanup", dom.isConnected]); onCleanup(); }}
-            k-remove={({ dom }) => { lifecycle.push(["child remove", dom.isConnected]); }} />
+          ax-cleanup={({ dom }) => { lifecycle.push(["parent cleanup", dom.isConnected]); }}
+          ax-remove={({ dom }) => { lifecycle.push(["parent remove", dom.isConnected]); }}>
+          <span ax-keep ax-ref={childRef}
+            ax-cleanup={({ dom }) => { lifecycle.push(["child cleanup", dom.isConnected]); onCleanup(); }}
+            ax-remove={({ dom }) => { lifecycle.push(["child remove", dom.isConnected]); }} />
         </section>
         <aside id="unmount-resources-sibling" />
       </>
@@ -699,8 +699,8 @@ export function mountUnmountRequest({ target, phase, request }: {
   const app = mount(target, () => {
     state.renders++;
     return (
-      <section id="unmount-request" k-contract-unmount-request={state.armed}
-        k-update={() => {
+      <section id="unmount-request" ax-contract-unmount-request={state.armed}
+        ax-update={() => {
           if (phase === "commit" && state.armed) {
             state.commitResourceOpen = true;
             request();
@@ -720,13 +720,13 @@ export function mountUnmountRequest({ target, phase, request }: {
 }
 
 // Namespace import in the browser scenarios keeps missing APIs from breaking unrelated cases at bundle time.
-export * as capabilityRuntime from "../src/kumodom";
+export * as capabilityRuntime from "../src/axiu";
 
 export function mountStylePanel(target: string) {
   const styles: Record<string, string | number | null | undefined> = { color: "blue", "z-index": 2, "--accent": "sky" };
   const state = { enabled: false };
   const app = mount(target, () => (
-    <output {...(state.enabled ? { "k-style": styles } : {})} />
+    <output {...(state.enabled ? { "ax-style": styles } : {})} />
   ));
   return { app, state, styles };
 }
@@ -796,7 +796,7 @@ export function mountHookedRows({ target, hooks }: { target: Element; hooks: Com
     return <output data-hook-row={row.id}>{row.label}</output>;
   }
   const app = mount(target, () => (
-    <section k-for={state.rows}>{(row: StatusRow) => <Row key={row.id} row={row} />}</section>
+    <section ax-for={state.rows}>{(row: StatusRow) => <Row key={row.id} row={row} />}</section>
   ));
   return { app, state, events };
 }

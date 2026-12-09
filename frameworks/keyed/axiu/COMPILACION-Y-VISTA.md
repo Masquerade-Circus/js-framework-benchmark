@@ -1,6 +1,6 @@
-# KumoDOM: declaración de vista, compilación y comprobaciones de tipo
+# Axiu: declaración de vista, compilación y comprobaciones de tipo
 
-**Estado:** la [vista del benchmark](src/main.tsx), [`mount`](src/kumodom.ts) y el [pase de compilación](build.mts) están implementados. Las cifras históricas de este documento corresponden a bucles de JavaScript en Chrome. El [README](README.md#construcción-y-verificación) registra el alcance de las pruebas actuales. Las cifras históricas no miden el rendimiento de KumoDOM en js-framework-benchmark.
+**Estado:** la [vista del benchmark](src/main.tsx), [`mount`](src/axiu.ts) y el [pase de compilación](build.mts) están implementados. Las cifras históricas de este documento corresponden a bucles de JavaScript en Chrome. El [README](README.md#construcción-y-verificación) registra el alcance de las pruebas actuales. Las cifras históricas no miden el rendimiento de KumoDOM en js-framework-benchmark.
 
 ## Cómo se declara la vista
 
@@ -8,10 +8,10 @@
 
 ### Vista del benchmark con actualización automática
 
-Este ejemplo completo de `src/main.tsx` registra la forma de uso acordada. La vista lee el Store directamente y cada callback se limita a ejecutar una acción del Store. El Store no importa KumoDOM. Como en VanillaJS, anexar filas o actualizar etiquetas conserva el resaltado visible, pero impide restaurarlo en la siguiente eliminación. El intercambio de filas conserva el resaltado y una nueva selección vuelve a habilitar su restauración. Eliminar la propia fila seleccionada quita el resaltado.
+Este ejemplo completo de `src/main.tsx` registra la forma de uso acordada. La vista lee el Store directamente y cada callback se limita a ejecutar una acción del Store. El Store no importa Axiu. Como en VanillaJS, anexar filas o actualizar etiquetas conserva el resaltado visible, pero impide restaurarlo en la siguiente eliminación. El intercambio de filas conserva el resaltado y una nueva selección vuelve a habilitar su restauración. Eliminar la propia fila seleccionada quita el resaltado.
 
 ```tsx
-import { mount } from "./kumodom"
+import { mount } from "./axiu"
 import { store } from "./store"
 
 type Row = Readonly<(typeof store.data)[number]>
@@ -37,7 +37,7 @@ function App() {
         <div class="jumbotron">
           <div class="row">
             <div class="col-md-6">
-              <h1>KumoDOM-"keyed"</h1>
+              <h1>Axiu-"keyed"</h1>
             </div>
 
             <div class="col-md-6">
@@ -54,7 +54,7 @@ function App() {
         </div>
 
         <table class="table table-hover table-striped test-data">
-          <tbody id="tbody" k-for={store.data}>
+          <tbody id="tbody" ax-for={store.data}>
             {(row: Row) => (
               <tr key={row.id} class={row.id === store.selected ? "danger" : ''}>
                 <td class="col-md-1">{row.id}</td>
@@ -83,7 +83,7 @@ const app = mount("body", App)
 
 La declaración conserva los IDs de los seis botones, las cuatro celdas de la fila, las clases y los iconos de la [referencia VanillaJS](../vanillajs/src/Main.js#L7-L9). El JSX genera `#main`. El [HTML de entrada](index.html) carga `/css/currentStyle.css` y `./dist/main.js`, sin duplicar los controles o la tabla.
 
-KumoDOM [delega los eventos al destino del montaje](CAPACIDADES.md#eventos-delegados), que aquí es `body`. La vista declara los callbacks en JSX. Al terminar el despacho síncrono, el motor actualiza el montaje en el mismo turno. `mount("body", App)` devuelve ese montaje, y `app.update()` revisa los cambios externos sin argumentos. La vista no entrega avisos de cambios ni se suscribe a cada fila.
+Axiu [delega los eventos al destino del montaje](CAPACIDADES.md#eventos-delegados), que aquí es `body`. La vista declara los callbacks en JSX. Al terminar el despacho síncrono, el motor actualiza el montaje en el mismo turno. `mount("body", App)` devuelve ese montaje, y `app.update()` revisa los cambios externos sin argumentos. La vista no entrega avisos de cambios ni se suscribe a cada fila.
 
 El evento indica **cuándo revisar**, pero no identifica qué cambió. Con información fiable, el motor puede [localizar los consumidores por región](VIABILIDAD-DEL-MOTOR.md#dependencias-por-regiones). Sin ella, debe reconciliar por clave y comparar contra los últimos valores aplicados en el menor ámbito cuya cobertura pueda garantizar. Una escritura en `row.label` o un intercambio dentro del array puede dejar `store.data` con la misma referencia. Que el motor tenga que recorrer una región no obliga a reescribir las filas cuyo resultado permanece igual.
 
@@ -113,15 +113,15 @@ rows.map(row => <Row key={row.id} label={row.label} selected={row.id === selecte
 
 La selección sigue siendo un solo `selectedId` para toda la colección. `selected` es una entrada derivada de la vista, no estado por fila. `key` explica qué instancia se conserva. Por sí solo, el `map` no identifica qué cambió: si vuelve a ejecutarse, recorre todas las filas. Para evitar ese recorrido, la región necesita un aviso suficiente o una invalidación que el compilador pueda asociar a enlaces concretos.
 
-En el [inventario de capacidades](CAPACIDADES.md), `k-for` nombra la región repetida que conserva el orden y la identidad por clave. `k-link` nombra el enlace que dirige un valor al texto, atributo o propiedad de una instancia vigente. La vista del benchmark usa `k-for` y expresa los valores dinámicos en JSX normal, sin declarar `k-link`. La sintaxis general de las directivas y la transformación del ejemplo con `map` siguen abiertas.
+En el [inventario de capacidades](CAPACIDADES.md), `ax-for` nombra la región repetida que conserva el orden y la identidad por clave. La vista del benchmark usa `ax-for` y expresa los valores dinámicos en JSX normal. El diseño histórico nombraba `k-link` al enlace que dirige un valor al texto, atributo o propiedad de una instancia vigente. La transformación del ejemplo con `map` sigue abierta.
 
 La [integración v3](../../../tmp/x-robot/kumodom-v3-indice.md) es un antecedente de rutas internas. Proponía que un adaptador llamara a `commitView({ data, selectedId, change })`, con avisos como `updateRange`. Esos avisos y sus rangos no forman parte de la vista ni de la API pública acordadas. Se conserva el principio de usar la ruta dirigida si el motor conoce el cambio completo y reconciliar si solo conoce el estado final.
 
 ## Qué se parece a Solid y Svelte
 
-KumoDOM se parece a **Solid** en el uso de JSX y la intención de actualizar puntos concretos de la vista. Solid usa señales y seguimiento de dependencias para volver a ejecutar expresiones reactivas. KumoDOM no ha adoptado ese contrato de reactividad. En el enfoque propuesto, el motor intentaría obtener la información de lecturas y escrituras que pueda demostrar al compilar y revisaría la vista al terminar el callback.
+Axiu se parece a **Solid** en el uso de JSX y la intención de actualizar puntos concretos de la vista. Solid usa señales y seguimiento de dependencias para volver a ejecutar expresiones reactivas. Axiu no ha adoptado ese contrato de reactividad. En el enfoque propuesto, el motor intentaría obtener la información de lecturas y escrituras que pueda demostrar al compilar y revisaría la vista al terminar el callback.
 
-Se parece a **Svelte** en que el compilador aprovecha la estructura declarada para emitir JavaScript especializado. Svelte compila sus propios componentes. KumoDOM conservaría TSX y mantendría un respaldo para las partes cuya forma no pueda demostrar. La analogía describe cómo se especializa la vista y cómo se dirige la escritura al DOM, sin adoptar la sintaxis ni el modelo de reactividad de ninguno de los dos.
+Se parece a **Svelte** en que el compilador aprovecha la estructura declarada para emitir JavaScript especializado. Svelte compila sus propios componentes. Axiu conserva TSX y mantiene un respaldo para las partes cuya forma no pueda demostrar. La analogía describe cómo se especializa la vista y cómo se dirige la escritura al DOM, sin adoptar la sintaxis ni el modelo de reactividad de ninguno de los dos.
 
 <a id="herramientas-de-compilacion"></a>
 
@@ -129,7 +129,7 @@ Se parece a **Svelte** en que el compilador aprovecha la estructura declarada pa
 
 ### Ruta elegida: esbuild con `oxc-parser`
 
-[`build.mts`](build.mts) configura esbuild y registra el [plugin de KumoDOM](kumodom-plugin.mts). El plugin intercepta los archivos TSX del proyecto mediante `onLoad`, antes de que esbuild convierta JSX en llamadas a `jsx` y `jsxs`. `oxc-parser` entrega el AST. El pase TypeScript reconoce `k-for`, `key` y los enlaces dinámicos en bloques nativos de forma fija. Emite la creación y los escritores para esos bloques y deja los demás al runtime genérico.
+[`build.mts`](build.mts) configura esbuild y registra el [plugin de Axiu](axiu-plugin.mts). El plugin intercepta los archivos TSX del proyecto mediante `onLoad`, antes de que esbuild convierta JSX en llamadas a `jsx` y `jsxs`. `oxc-parser` entrega el AST. El pase TypeScript reconoce `ax-for`, `key` y los enlaces dinámicos en bloques nativos de forma fija. Emite la creación y los escritores para esos bloques y deja los demás al runtime genérico.
 
 esbuild transpila el TSX restante, resuelve los imports y escribe el bundle minificado en `dist/main.js`. `npm run typecheck` ejecuta por separado `tsc --noEmit`. El plugin no requiere Babel ni Bun.
 
@@ -149,7 +149,7 @@ La verificación compara una vista ajena al benchmark con y sin la especializaci
 
 ## Qué emitiría el compilador
 
-La transformación de KumoDOM leería TSX **antes** del descenso ordinario a `jsx` y `jsxs`. La [configuración actual](tsconfig.json) apunta esas llamadas al runtime propio. esbuild puede seguir empaquetando el resultado, pero la configuración actual no separa por sí sola la estructura fija de los enlaces dinámicos. El [flujo de compilación existente](tmp/x-robot/kd-compilar.html) distingue dos rutas:
+La transformación de Axiu lee TSX **antes** del descenso ordinario a `jsx` y `jsxs`. La [configuración actual](tsconfig.json) apunta esas llamadas al runtime propio. esbuild puede seguir empaquetando el resultado, pero la configuración actual no separa por sí sola la estructura fija de los enlaces dinámicos. El [diagrama histórico del flujo de compilación](tmp/x-robot/kd-compilar.html) distingue dos rutas:
 
 - **Forma conocida:** emitir código de montaje y escritores compartidos por bloque. Guardar por instancia solo la raíz, los puntos dinámicos, los límites o recursos que se vuelvan a usar y los últimos valores aplicados cuando alguna ruta necesite compararlos. El motor no crea un descriptor ni ejecuta `typeof`, `instanceof` o una comparación de `kind` por cada nodo interno de forma conocida.
 - **Forma abierta:** conservar `jsx` y `jsxs` como respaldo para regiones o componentes opacos. Cuando llegan valores nuevos o reevaluados, la frontera valida, normaliza y clasifica las entradas en una pasada. Si un bloque compilado cruza esa frontera, puede representarse con un descriptor compacto de bloque, clave y entradas, sin describir uno por uno sus nodos internos.
