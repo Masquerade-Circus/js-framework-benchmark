@@ -57,7 +57,7 @@ function App() {
             }}
           </tbody>
         </table>
-        <span as-keep class="preloadicon glyphicon glyphicon-remove" aria-hidden="true"></span>
+        <span ax-keep class="preloadicon glyphicon glyphicon-remove" aria-hidden="true"></span>
       </div>
     </div>
   );

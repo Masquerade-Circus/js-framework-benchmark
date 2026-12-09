@@ -34,7 +34,7 @@ export function inventory({ parity, warmup, samples }) {
     ['refresh', () => refresh.click(), () => { for (const i of floor) expected[i] += '!'; }, floor.map(i => texts[i])],
     ['select', () => partner.click(), () => { selected = !selected; }, [view]],
     ['private-feed', () => window.receiveBackroomFeed(), () => {}, []],
-    ['apply-private', () => window.app.update(), () => { for (const i of backroom) expected[i] += '#'; }, backroom.map(i => texts[i])],
+    ['apply-private', () => window.update(), () => { for (const i of backroom) expected[i] += '#'; }, backroom.map(i => texts[i])],
     ['opaque-feed', () => window.updatePartner(), () => { pendingSupplier += ' · checked'; }, []],
     ['apply-opaque', () => partner.click(), () => { supplier = pendingSupplier; selected = !selected; }, [view, external]],
   ];
@@ -55,7 +55,7 @@ export function inventory({ parity, warmup, samples }) {
   if (!parity) for (let i = 0; i < rounds; i++) for (const [, , expect] of actions) expect();
   verify({ action: 'final' });
   if (parity) {
-    window.app.update();
+    window.update();
     verify({ action: 'update sin cambios' });
     observer.disconnect();
   }

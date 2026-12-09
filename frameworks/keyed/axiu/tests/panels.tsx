@@ -1,4 +1,4 @@
-import { directive, mount, type VNode } from "../src/axiu";
+import { directive, mount, update, type VNode } from "../src/axiu";
 import type { Props, View } from "../src/jsx-runtime";
 
 type StatusRow = { id: number; label: string };
@@ -7,13 +7,10 @@ function StatusList() {
   return <section ax-for={statuses}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
 }
 
-const firstStatusHost = document.createElement("div");
-const secondStatusHost = document.createElement("div");
-const firstStatusView = mount(firstStatusHost, StatusList);
-const secondStatusView = mount(secondStatusHost, StatusList);
-
-export function statusViews() {
-  return { firstStatusHost, secondStatusHost, firstStatusView, secondStatusView };
+export function statusView() {
+  const host = document.createElement("div");
+  mount(host, StatusList);
+  return host;
 }
 
 export function receiveStatuses() {
@@ -25,11 +22,11 @@ const readings: StatusRow[] = [{ id: 10, label: "North" }, { id: 20, label: "Sou
 function ReadingList() {
   return <section ax-for={readings}>{(row: StatusRow) => <article key={row.id}>{row.label}</article>}</section>;
 }
-const readingHost = document.createElement("div");
-const readingView = mount(readingHost, ReadingList);
 
 export function readingPanel() {
-  return { readingHost, readingView };
+  const readingHost = document.createElement("div");
+  mount(readingHost, ReadingList);
+  return { readingHost };
 }
 
 export function appendReadings(positions: number[]) {
@@ -76,11 +73,11 @@ function DirectiveWriteList() {
     </main>
   );
 }
-const exposedHost = document.createElement("div");
-const exposedView = mount(exposedHost, DirectiveWriteList);
 
 export function directiveWriteList() {
-  return { state: exposedState, host: exposedHost, app: exposedView };
+  const exposedHost = document.createElement("div");
+  mount(exposedHost, DirectiveWriteList);
+  return { state: exposedState, host: exposedHost };
 }
 
 export function recordExposedWrite() {
@@ -170,7 +167,8 @@ export function mountPanels({ target, size = 3 }: { target: string | HTMLElement
     );
   }
 
-  return { state, app: mount(target, App) };
+  mount(target, App);
+  return { state };
 }
 
 export function mountFrozenPanels({ target, size }: { target: string | HTMLElement; size: number }) {
@@ -203,7 +201,8 @@ export function mountFrozenPanels({ target, size }: { target: string | HTMLEleme
     );
   }
 
-  return { state, app: mount(target, App) };
+  mount(target, App);
+  return { state };
 }
 
 export function mountPanelsWithCompetingClasses(target: string) {
@@ -241,18 +240,17 @@ export function mountPanelsWithCompetingClasses(target: string) {
 export function mountDelegatedSwitch(target: string) {
   let phase = "child";
   let bubbles = 0;
-  const app = mount(target, () => (
+  mount(target, () => (
     <section onclick={phase === "parent" ? () => { bubbles++; } : null}>
       <button id="delegate-switch" type="button" onclick={phase === "child" ? () => {
         phase = "none";
-        app.update();
+        update();
         phase = "parent";
-        app.update();
+        update();
       } : null}>Switch handler</button>
       <output id="delegate-bubbles">{bubbles}</output>
     </section>
   ));
-  return app;
 }
 
 const sharedRows = {
@@ -279,7 +277,8 @@ function SharedRows() {
 }
 
 export function mountSharedRows(target: string) {
-  return { app: mount(target, SharedRows), state: sharedRows };
+  mount(target, SharedRows);
+  return { state: sharedRows };
 }
 
 export function mountRowsWithLocalReceiver(target: string) {
@@ -295,14 +294,14 @@ export function mountRowsWithLocalReceiver(target: string) {
       </section>
     );
   }
-  const app = mount(target, App);
-  return { seen, advance: () => { phase++; app.update(); } };
+  mount(target, App);
+  return { seen, advance: () => { phase++; update(); } };
 }
 
 export function mountNestedPanels(target: string) {
   const panels = [{ id: 1, label: "First" }, { id: 2, label: "Second" }];
   const seen: number[] = [];
-  const app = mount(target, () => (
+  mount(target, () => (
     <section ax-for={panels}>
       {(panel: Panel) => (
         <article key={panel.id} k-text={panel.label}>
@@ -315,7 +314,7 @@ export function mountNestedPanels(target: string) {
       )}
     </section>
   ));
-  return { panels, seen, app };
+  return { panels, seen };
 }
 
 export function mountPreparedRows(target: string) {
@@ -324,7 +323,7 @@ export function mountPreparedRows(target: string) {
     { id: 2, content: <b>Detalle</b>, selected: true },
     { id: 3, content: "Texto", selected: false },
   ];
-  const app = mount(target, () => (
+  mount(target, () => (
     <section ax-for={rows}>
       {(row: (typeof rows)[number]) => <article class={row.selected ? "danger" : ""} key={row.id}>
         <span>{row.content}</span>
@@ -332,7 +331,7 @@ export function mountPreparedRows(target: string) {
       </article>}
     </section>
   ));
-  return { rows, app };
+  return { rows };
 }
 
 type MountedVNode = { dom: Element };
@@ -347,13 +346,13 @@ export function mountDirectiveGate(target: string) {
   directive("contract-follow", (value, { dom }) => {
     dom.setAttribute("data-followed", String(value));
   });
-  const app = mount(target, () => (
+  mount(target, () => (
     <section id="directive-gate" data-before={state.label} ax-contract-gate={state.blocked}
       ax-contract-follow={state.label} data-after={state.label}>
       <span>{state.label}</span>
     </section>
   ));
-  return { state, app };
+  return { state };
 }
 
 export function mountDirectiveFormatter(target: string) {
@@ -369,11 +368,11 @@ export function mountDirectiveFormatter(target: string) {
   directive("contract-format-output", (value, { dom }) => {
     dom.setAttribute("data-format-applied", String(value));
   });
-  const app = mount(target, () => (
+  mount(target, () => (
     <output id="directive-format" ax-keep={state.keep} data-label={state.label} k-contract-format={state.label}
       ax-contract-format="#" ax-contract-format-output="Unformatted" data-formatted="Unformatted">Unformatted</output>
   ));
-  return { state, app, previous };
+  return { state, previous };
 }
 
 export function mountDirectiveRepeater(target: string) {
@@ -391,12 +390,12 @@ export function mountDirectiveRepeater(target: string) {
       child.props.children = render;
     }
   });
-  const app = mount(target, () => (
+  mount(target, () => (
     <section ax-contract-repeater={state.mode}>
       <ul id="directive-repeater" ax-for={rows}>{(row: Panel) => <li key={row.id}>{row.label}</li>}</ul>
     </section>
   ));
-  return { state, app };
+  return { state };
 }
 
 export function mountDirectiveFilteredList(target: string) {
@@ -409,12 +408,12 @@ export function mountDirectiveFilteredList(target: string) {
     }
     props["ax-for"] = (props["ax-for"] as Panel[]).filter(row => row.id !== excluded);
   });
-  const app = mount(target, () => (
+  mount(target, () => (
     <ul id="directive-filter" ax-contract-filter={state.exclude} ax-for={rows}>
       {(row: Panel) => <li key={row.id}>{row.label}</li>}
     </ul>
   ));
-  return { state, app, previous };
+  return { state, previous };
 }
 
 export function mountLocalRepeat(target: string) {
@@ -435,7 +434,7 @@ export function mountLocalRepeat(target: string) {
 
 export function mountLateDirective(target: string) {
   const state = { omit: false, omitConsumed: false };
-  const app = mount(target, () => (
+  mount(target, () => (
     <section>
       <output id="directive-omitted" {...(state.omit ? {} : { "ax-contract-late": "A" })} />
       <output id="directive-consumed" {...(state.omitConsumed ? {} : { "ax-contract-late-consumed": "B" })} />
@@ -447,7 +446,7 @@ export function mountLateDirective(target: string) {
       dom.setAttribute("data-consumed", String(value));
     });
   }
-  return { state, app, register };
+  return { state, register };
 }
 
 export function mountLifecyclePanel(target: string) {
@@ -459,7 +458,7 @@ export function mountLifecyclePanel(target: string) {
       summary?.textContent ?? null, previous ?? null]);
   }
 
-  const app = mount(target, () => (
+  mount(target, () => (
     <main>
       {state.visible ? (
         <section id="lifecycle-panel" ax-keep={state.keep} data-revision={state.revision}
@@ -479,13 +478,13 @@ export function mountLifecyclePanel(target: string) {
       <output id="lifecycle-summary">{state.revision}</output>
     </main>
   ));
-  return { state, app, events };
+  return { state, events };
 }
 
 export function mountLifecycleRows(target: string) {
   const state = { rows: [{ id: 1, label: "First" }, { id: 2, label: "Second" }] };
   const events: [number, string, boolean, boolean][] = [];
-  const app = mount(target, () => (
+  mount(target, () => (
     <section id="lifecycle-rows" ax-for={state.rows}>
       {(row: Panel) => {
         function record({ phase, dom }: { phase: string; dom: Element }) {
@@ -504,7 +503,7 @@ export function mountLifecycleRows(target: string) {
       }}
     </section>
   ));
-  return { state, app, events };
+  return { state, events };
 }
 
 export function mountConditionalRows(target: string) {
@@ -512,7 +511,7 @@ export function mountConditionalRows(target: string) {
     rows: [{ id: 1, visible: true }, { id: 2, visible: false }, { id: 3, visible: true }],
   };
   const events: [string, boolean][] = [];
-  const app = mount(target, () => (
+  mount(target, () => (
     <ul ax-for={state.rows}>
       {(row: (typeof state.rows)[number]) => (
         <li key={row.id} data-row={row.id} ax-if={row.visible}>
@@ -533,7 +532,7 @@ export function mountConditionalRows(target: string) {
       )}
     </ul>
   ));
-  return { state, app, events };
+  return { state, events };
 }
 
 export function mountConditionalCleanup(target: string) {
@@ -545,7 +544,7 @@ export function mountConditionalCleanup(target: string) {
     props["ax-if"] = label !== "retire";
   });
   directive("contract-after-condition", () => { events.push("after-condition"); });
-  const app = mount(target, () => (
+  mount(target, () => (
     <section id="conditional-cleanup" data-state={state.label} ax-contract-conditional-cleanup ax-if={true}
       ax-contract-after-condition data-after={state.label}
       ax-cleanup={({ dom }) => { events.push(`parent-cleanup:${dom.getAttribute("data-state")}:${dom.isConnected}`); }}
@@ -554,23 +553,23 @@ export function mountConditionalCleanup(target: string) {
         ax-remove={({ dom }) => { events.push(`child-remove:${dom.isConnected}`); }}>Child</span>
     </section>
   ));
-  return { state, app, events };
+  return { state, events };
 }
 
 export function mountShowPanel(target: string) {
   const state = { keep: 0, visible: false };
-  const app = mount(target, () => (
+  mount(target, () => (
     <section id="show-panel" ax-keep={state.keep} ax-show={state.visible}>
       <label>Draft <input type="text" /></label>
     </section>
   ));
-  return { state, app };
+  return { state };
 }
 
 export function mountFormDefaults(target: string) {
   const row = { id: 1, value: "Initial" as string | null, checked: true, selected: true };
   const rows = [row];
-  const app = mount(target, () => (
+  mount(target, () => (
     <div ax-for={rows}>{(item: typeof row) => (
       <form key={item.id}>
         <input type="text" value={item.value} />
@@ -579,18 +578,18 @@ export function mountFormDefaults(target: string) {
       </form>
     )}</div>
   ));
-  return { row, app };
+  return { row };
 }
 
 export function mountLiteralText(target: string) {
   const state = { useText: false, text: "<strong>Plain text</strong>" as string | number };
   const retired: boolean[] = [];
-  const app = mount(target, () => (
+  mount(target, () => (
     <div id="literal-text" {...(state.useText ? { "ax-text": state.text } : {})}>
       <em ax-remove={({ dom }: MountedVNode) => { retired.push(!dom.isConnected); }}>JSX child</em>
     </div>
   ));
-  return { state, app, retired };
+  return { state, retired };
 }
 
 export function mountOrderedText(target: string) {
@@ -601,43 +600,43 @@ export function mountOrderedText(target: string) {
     }
     props["ax-text"] = `Formatted: ${props["ax-text"]}`;
   });
-  const app = mount(target, () => (
+  mount(target, () => (
     <section>
       <output id="text-before-gate" ax-text={state.label} ax-contract-order-text={state.blocked}>Fallback</output>
       <output id="text-after-gate" ax-contract-order-text={state.blocked} ax-text={state.label}>Fallback</output>
     </section>
   ));
-  return { state, app };
+  return { state };
 }
 
 export function mountClassPanel(target: string) {
   const state = { text: "alpha beta", tokens: ["gamma", "delta"], selected: true, pending: false };
-  const app = mount(target, () => (
+  mount(target, () => (
     <section>
       <output id="class-string" ax-class={state.text}>String</output>
       <output id="class-array" ax-class={state.tokens}>Array</output>
       <output id="class-map" class="base" ax-class={{ selected: state.selected, pending: () => state.pending }}>Map</output>
     </section>
   ));
-  return { state, app };
+  return { state };
 }
 
 export function mountHtmlPanel(target: string) {
   // Empty event attributes carry no code, even if the sanitizer leaves them in place.
   const state = { markup: '<strong onclick="">First <em>item</em></strong>' };
-  const app = mount(target, () => (
+  mount(target, () => (
     <div id="html-panel" ax-html={state.markup}><span>JSX fallback</span></div>
   ));
-  return { state, app };
+  return { state };
 }
 
 export function mountObjectRef(target: string) {
   const ref = { current: null as Element | null };
   const state = { assigned: true, visible: true };
-  const app = mount(target, () => (
+  mount(target, () => (
     <output id="object-ref" ax-if={state.visible} {...(state.assigned ? { "ax-ref": ref } : {})}>Value</output>
   ));
-  return { state, app, ref };
+  return { state, ref };
 }
 
 export function mountCallbackRef(target: string) {
@@ -653,10 +652,10 @@ export function mountCallbackRef(target: string) {
   }
   const first = (dom: Element | null, vnode: MountedVNode) => record({ label: "first", dom, vnode });
   const second = (dom: Element | null, vnode: MountedVNode) => record({ label: "second", dom, vnode });
-  const app = mount(target, () => state.visible ? (
+  mount(target, () => state.visible ? (
     <output id="callback-ref" ax-ref={state.second ? second : first}>{state.label}</output>
   ) : null);
-  return { state, app, events };
+  return { state, events };
 }
 
 export function mountUnmountResources({ target, onCleanup }: { target: string; onCleanup: () => void }) {
@@ -679,7 +678,7 @@ export function mountUnmountResources({ target, onCleanup }: { target: string; o
     return () => { refEvents.push("release"); };
   }
 
-  const app = mount(target, () => {
+  mount(target, () => {
     renders++;
     return (
       <>
@@ -698,7 +697,7 @@ export function mountUnmountResources({ target, onCleanup }: { target: string; o
       </>
     );
   });
-  return { app, ref, lifecycle, refEvents, observer, counts: () => ({ renders, releases }) };
+  return { ref, lifecycle, refEvents, observer, counts: () => ({ renders, releases }) };
 }
 
 export function mountUnmountRequest({ target, phase, request }: {
@@ -712,7 +711,7 @@ export function mountUnmountRequest({ target, phase, request }: {
       request();
     }
   });
-  const app = mount(target, () => {
+  mount(target, () => {
     state.renders++;
     return (
       <section id="unmount-request" ax-contract-unmount-request={state.armed}
@@ -732,7 +731,7 @@ export function mountUnmountRequest({ target, phase, request }: {
       </section>
     );
   });
-  return { app, state };
+  return { state };
 }
 
 // Namespace import in the browser scenarios keeps missing APIs from breaking unrelated cases at bundle time.
@@ -741,15 +740,15 @@ export * as capabilityRuntime from "../src/axiu";
 export function mountStylePanel(target: string) {
   const styles: Record<string, string | number | null | undefined> = { color: "blue", "z-index": 2, "--accent": "sky" };
   const state = { enabled: false };
-  const app = mount(target, () => (
+  mount(target, () => (
     <output {...(state.enabled ? { "ax-style": styles } : {})} />
   ));
-  return { app, state, styles };
+  return { state, styles };
 }
 
 export function mountSvgDiagram(target: string) {
   const state = { viewBox: "0 0 40 20", x: 4 };
-  const app = mount(target, () => (
+  mount(target, () => (
     <svg id="svg-diagram" viewBox={state.viewBox}>
       <g id="svg-points">
         <circle cx={state.x} cy={5} r={2} />
@@ -759,7 +758,7 @@ export function mountSvgDiagram(target: string) {
       </foreignObject>
     </svg>
   ));
-  return { app, state };
+  return { state };
 }
 
 export function mountSvgContents(target: Element) {
@@ -771,7 +770,7 @@ export function mountSvgContents(target: Element) {
 
 export function mountActionPanel({ target, action }: { target: Element; action: (state: { value: string }) => unknown }) {
   const state = { value: "Idle", renders: 0 };
-  const app = mount(target, () => {
+  mount(target, () => {
     state.renders++;
     return (
       <section>
@@ -781,7 +780,7 @@ export function mountActionPanel({ target, action }: { target: Element; action: 
       </section>
     );
   });
-  return { app, state };
+  return { state };
 }
 
 type ComponentHooks = {
@@ -811,10 +810,10 @@ export function mountHookedRows({ target, hooks }: { target: Element; hooks: Com
     hooks.onRemove(() => { record("remove"); });
     return <output data-hook-row={row.id}>{row.label}</output>;
   }
-  const app = mount(target, () => (
+  mount(target, () => (
     <section ax-for={state.rows}>{(row: StatusRow) => <Row key={row.id} row={row} />}</section>
   ));
-  return { app, state, events };
+  return { state, events };
 }
 
 export function mountAsyncCreate({ target, hooks, load }: {
@@ -845,7 +844,7 @@ export function mountAdoptionPanel({ target, hooks, inspect }: {
   const ref = { current: null as Element | null };
   const lifecycle: string[] = [];
   directive("contract-adopt", (_value, vnode, oldProps) => inspect(vnode, oldProps));
-  const app = mount(target, () => {
+  mount(target, () => {
     hooks.onCreate(() => { lifecycle.push(`component create:${target.querySelector("button")?.textContent}`); });
     hooks.onUpdate(() => { lifecycle.push("component update"); });
     return (
@@ -859,7 +858,7 @@ export function mountAdoptionPanel({ target, hooks, inspect }: {
       </section>
     );
   });
-  return { app, state, ref, lifecycle };
+  return { state, ref, lifecycle };
 }
 
 const adoptionItems = {
@@ -875,7 +874,8 @@ function AdoptRows() {
 }
 
 export function mountAdoptRows(target: Element) {
-  return { app: mount(target, AdoptRows), state: adoptionItems };
+  mount(target, AdoptRows);
+  return { state: adoptionItems };
 }
 
 export function mountInputFragment() {
@@ -884,14 +884,14 @@ export function mountInputFragment() {
 
 export function mountReservedTitles(target: Element) {
   const state = { rows: [{ id: 2, title: "First" }, { id: 5, title: "Second" }], hint: "First hint" };
-  const app = mount(target, () => (
+  mount(target, () => (
     <ul ax-for={state.rows}>{(row: { id: number; title: string }) => (
       <li key={row.id} title="Static title" data-row={row.id}>
         <span title={row.title} data-hint={state.hint}>{row.title}</span>
       </li>
     )}</ul>
   ));
-  return { app, state };
+  return { state };
 }
 
 export async function waitForOutput(output: Element, value: string) {

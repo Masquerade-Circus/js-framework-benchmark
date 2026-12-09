@@ -42,7 +42,7 @@ La vista monta 1,800 equipos. Cada ciclo mantiene este orden y comprueba en pari
 | `refresh` | Clic que recibe y aplica cambios en 11 filas | 1 |
 | `select` | Cambia de vista sin escrituras pendientes | 1 |
 | `private-feed` | Recibe cambios de 2 filas privadas, sin publicarlos todavía | Fuera del WGM |
-| `apply-private` | Publica los cambios privados por `app.update()` | 1 |
+| `apply-private` | Publica los cambios privados por `update()` | 1 |
 | `opaque-feed` | Recibe cambios del proveedor externo, sin publicar en el DOM | Fuera del WGM |
 | `apply-opaque` | Cambia de vista y aplica los cambios externos | 1 |
 

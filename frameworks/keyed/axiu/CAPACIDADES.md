@@ -16,11 +16,12 @@ Axiu es un framework declarativo de JSX/TSX para el DOM. La aplicación declara 
 
 | API o herramienta | Comportamiento |
 | --- | --- |
-| `mount(destino, entrada)` | Montar un componente función o una vista en un selector CSS o un elemento del DOM. El primer parche [reconcilia el contenido existente](#montaje-sobre-dom-existente). Devuelve el objeto que representa ese montaje. |
-| `app.update()` | Revisar el montaje sin argumentos cuando la aplicación cambia datos fuera de un callback JSX, por ejemplo, al recibir una respuesta de red. |
-| `app.unmount()` | Retirar el DOM y los recursos del montaje, conservar los hijos ajenos del destino y permitir otro montaje en ese elemento. El objeto anterior queda inerte. |
-| `app.preventUpdate()` | Omitir las actualizaciones automáticas del evento delegado activo en ese montaje. |
-| `app.debouncedUpdate(timeout?)` | Agrupar actualizaciones del mismo montaje en un temporizador. El valor por defecto es 42 ms. |
+| `mount(destino, entrada): void` | Montar un componente función o una vista en un selector CSS o un `Element`. El primer parche [reconcilia el contenido existente](#montaje-sobre-dom-existente). Axiu rechaza otro montaje mientras conserve una raíz activa. |
+| `update()` | Reconciliar la raíz activa tras cambios externos, por ejemplo, al recibir una respuesta de red. |
+| `unmount()` | Retirar el DOM y los recursos de la raíz, conservar los hijos ajenos y permitir otro montaje en el mismo destino o en otro. |
+| `preventUpdate()` | Omitir las actualizaciones automáticas del evento delegado activo. |
+| `debouncedUpdate(timeout?)` | Agrupar actualizaciones de la raíz activa en un temporizador. El valor por defecto es 42 ms. |
+| `getAppState()` | Consultar la fase y el evento de la raíz activa. Devuelve `null` si no hay raíz. |
 | Eventos JSX, como `onclick` | [Delegar el manejo al destino de `mount`](#eventos-delegados). Axiu actualiza el montaje en el mismo turno y vuelve a actualizarlo cuando se resuelve o rechaza un `thenable` devuelto por un callback. |
 | `key` | Identificar una instancia por clave, tipo y ámbito de hermanos. Al reordenar, se mueven los mismos nodos. La clave no se escribe en el DOM. |
 | `ax-for={colección}` | Declarar una región repetida. La función hija produce la vista con clave de cada entrada. |
@@ -38,7 +39,7 @@ Axiu es un framework declarativo de JSX/TSX para el DOM. La aplicación declara 
 | SVG | Crear elementos en el namespace de SVG, incluso al montar en un destino SVG. Usar HTML para los hijos de `foreignObject` y SVG de nuevo al entrar en un `<svg>` anidado. |
 | Expresiones JSX | Enlazar datos con texto, atributos, clases y propiedades. Por ejemplo, `{row.label}` declara un enlace de texto. |
 
-`app.unmount()` puede llamarse más de una vez. Si se solicita durante un parche o commit, el montaje se retira en un punto seguro del mismo turno y descarta los pases pendientes. El desmontaje sigue el [orden de limpieza del ciclo de vida](#ciclo-de-vida-de-vnodes).
+Importa estas funciones por nombre, sin guardar un handle de `mount`. Las operaciones de actualización y desmontaje quedan inertes si no hay raíz. Si se solicita `unmount()` durante un parche o commit, Axiu retira la raíz en un punto seguro del mismo turno y descarta los pases pendientes. El desmontaje sigue el [orden de limpieza del ciclo de vida](#ciclo-de-vida-de-vnodes).
 
 El motor separa identidad, orden y almacenamiento por ámbito y el compilador emite bloques y escritores para vistas compatibles. La selección por diferencia certificada y el registro de escrituras certificadas se retiraron. Las listas conservan la reconciliación por clave y valor. `jsx` y `jsxs` son entradas del runtime genérico. La aplicación no tiene que llamarlas. Véase el [estado de la implementación](VIABILIDAD-DEL-MOTOR.md#implementacion-actual).
 
@@ -54,11 +55,11 @@ Axiu registra los listeners delegados en el elemento que recibe el montaje. Si l
 
 En los elementos DOM, declara los callbacks con el prefijo `on` y el nombre nativo del evento en minúsculas, por ejemplo, `onclick={guardar}` u `oninput={editar}`. Los nombres como `onClick` y `onInput` son antipatrones en Axiu. El framework no los traduce a eventos ni los escribe como código inline. Esta regla aplica tanto al JSX compilado como al genérico.
 
-El registro de un callback en un nodo y el listener nativo en el destino tienen ciclos de vida distintos. Cambiar o quitar un callback ajusta su registro, retirar el último callback de un tipo elimina su listener y `app.unmount()` elimina los listeners restantes de ese montaje.
+El registro de un callback en un nodo y el listener nativo en el destino tienen ciclos de vida distintos. Cambiar o quitar un callback ajusta su registro, retirar el último callback de un tipo elimina su listener y `unmount()` elimina los listeners restantes de la raíz.
 
 Axiu conserva el recorrido delegado existente. Si un callback devuelve una promesa o un `thenable`, actualiza la raíz al final del despacho síncrono y al asentarse ese resultado, incluso si se rechaza. Los rechazos se informan mediante `console.error`. Si se retiró la raíz, el resultado tardío carece de efecto en el DOM de esa raíz o en su reemplazo. El motor no cancela el trabajo asíncrono de la aplicación.
 
-Llama `app.preventUpdate()` dentro de la fase síncrona de un callback delegado de ese montaje para omitir tanto la actualización inmediata como las de asentamiento. Fuera de ese despacho queda inerte. `app.update()` sigue disponible para solicitar un pase explícito. `app.debouncedUpdate(timeout?)` reinicia el temporizador de ese montaje, suprime las actualizaciones automáticas si se llama desde su evento activo y puede llamarse desde fuera de un evento. El desmontaje cancela el temporizador.
+Llama `preventUpdate()` dentro de la fase síncrona de un callback delegado para omitir tanto la actualización inmediata como las de asentamiento. Fuera de ese despacho queda inerte. `update()` sigue disponible para solicitar un pase explícito. `debouncedUpdate(timeout?)` reinicia el temporizador de la raíz y también suprime las actualizaciones automáticas si se llama desde su evento activo. El desmontaje cancela el temporizador. El trabajo asíncrono interno de la raíz retirada no actualiza la siguiente.
 
 ## Núcleo
 
@@ -191,11 +192,11 @@ Axiu amplió `mount`, incorporó la adopción del DOM en el primer montaje y añ
 
 El destino de `mount` es un selector CSS o un `Element`. El motor normaliza el segundo argumento de `mount(destino, entrada)` **una vez por montaje**:
 
-1. Para una función, crea un descriptor de componente.
-2. Si ya es un descriptor de componente, conserva ese mismo descriptor, con sus props y su clave.
-3. Para cualquier otro valor, crea un descriptor de componente con una función estable que devuelve ese valor. La salida sigue las reglas de `View`. Un número como `0`, un nodo JSX nativo, un fragmento o una lista son vistas admitidas. Envolver una entrada no convierte un `Node` del navegador ni un objeto arbitrario en una vista válida.
+1. Si la entrada es una función, Axiu la usa como componente raíz.
+2. Si la entrada es un descriptor de componente, Axiu invoca su componente con las props del descriptor.
+3. Para cualquier otra entrada, Axiu usa una función estable que devuelve su valor. La salida sigue las reglas de `View`. Un número como `0`, un nodo JSX nativo, un fragmento o una lista son vistas admitidas. Un `Node` del navegador puede ser el destino si es un `Element`, pero no es una vista válida.
 
-`mount` devuelve un `app` independiente. La normalización no requiere agregar anclas DOM a la raíz ni repetir la clasificación en `app.update()`.
+`mount("body", App)` y `mount(document.body, App)` montan directamente sobre `body`. El segundo montaje se rechaza antes de evaluar la vista o modificar el DOM. Llama `unmount()` antes de montar de nuevo. La normalización no requiere agregar anclas DOM a la raíz ni repetir la clasificación en `update()`.
 
 `element(type, props, key?)` es hoy el mismo constructor que `jsx`. Cumple el papel manual de `v()` en Valyrian, con una firma distinta: Axiu recibe los hijos en `props.children` y la clave aparte. `v(tag, props, ...children)` recibe hijos variádicos y extrae `key` de las props. Se conserva `element()` sin añadir `v()` como alias ni copiar su clase `Vnode`.
 
@@ -205,11 +206,11 @@ La entrada **`jsx-dev-runtime`** exporta `jsxDEV`, `Fragment` y el espacio de ti
 
 ### Estado del motor y operaciones de extensión
 
-Axiu usa exports que aprovechan `directive()` y el objeto `app`. Cada montaje conserva su propio estado activo. El contexto por invocación se retomará cuando se incorpore SSR.
+Axiu expone `directive()` y las operaciones de extensión como funciones nombradas. El motor conserva en privado el estado de la única raíz activa.
 
 | API | Límite y comportamiento |
 | --- | --- |
-| `getAppState(app?)` | Sin argumento, devuelve una vista de solo lectura del contexto activo durante un callback síncrono, o `null` si no hay uno. Con `app`, consulta ese montaje específico incluso fuera del render y devuelve `null` si se retiró. El contexto identifica la fase, el montaje y, cuando existe, el evento. Después de `await`, un módulo usa el `app` o el contexto que recibió explícitamente. Esta API describe el motor, no los datos del Store. |
+| `getAppState()` | Devuelve una instantánea de solo lectura con `phase` y `event`, o `null` si no hay raíz. Las fases son `idle`, `render`, `patch`, `commit`, `event` y `unmount`. Entre operaciones, la fase es `idle` y el evento es `null`. Para conservar el evento después de `await`, captura la instantánea durante el despacho síncrono. Esta API describe el motor, no los datos del Store. |
 | `directives` y `reservedProps` | Exportar vistas de consulta sin mutadores en JavaScript. `directive(name, callback)` conserva el registro de directivas y la protección de nombres incorporados. |
 | `setPropNameReserved(name)` | Reservar antes de montar tanto nombres `ax-*` como atributos ordinarios, por ejemplo `title`. La reserva excluye la prop de la escritura declarativa al DOM y no registra una directiva. Debe surtir el mismo efecto en el runtime genérico y en la ruta compilada, incluso si el valor es estático. |
 | `setAttribute(name, value, vnode)` | Usar el orden de argumentos de Valyrian. Sobre un VNode vigente emitido por el motor, aplicar la política de atributos del montaje y mantener sincronizados el VNode y el registro de lo aplicado. Bloquear las escrituras de nombres reservados, incluidos los atributos ordinarios que reserve el usuario, aun cuando la llamada venga de una directiva. Los handlers válidos pasan por la delegación existente. La operación excluye eventos inline y vías de HTML crudo. |
@@ -226,13 +227,13 @@ directive("label", (value, vnode) => {
   setAttribute("aria-label", value, vnode)
 })
 
-const app = mount("#panel", element("section", { "ax-label": "Resumen" }))
-const engineState = getAppState(app)
+mount("#panel", element("section", { "ax-label": "Resumen" }))
+const engineState = getAppState()
 ```
 
 ### Montaje sobre DOM existente
 
-**`mount(destino, entrada)` es la única entrada de montaje en el navegador.** Si el destino contiene nodos, `mount` captura sus hijos antes del primer parche. El motor inspecciona los descendientes a medida que los reconcilia y reutiliza los compatibles. La aplicación no necesita llamar al conversor interno ni usar una API `hydrate()` separada. Axiu conserva el `app` independiente que devuelve cada montaje y no añade `.vnode` a los nodos DOM.
+**`mount(destino, entrada)` es la única entrada de montaje en el navegador.** Si el destino contiene nodos, `mount` captura sus hijos antes del primer parche. El motor inspecciona los descendientes a medida que los reconcilia y reutiliza los compatibles. La aplicación no necesita llamar al conversor interno ni usar una API `hydrate()` separada. Axiu mantiene la raíz en privado y no añade `.vnode` a los nodos DOM.
 
 **El primer parche reconcilia el contenido del contenedor por posición.** Conserva los nodos compatibles, ajusta atributos y texto, reemplaza los nodos incompatibles, crea los que faltan y retira los que sobran. Por ejemplo, si `#app` contiene `<p>Anterior</p><aside>Extra</aside>` y `mount("#app", <p>Nuevo</p>)` recibe esa vista, el motor conserva el mismo `<p>`, cambia su texto y retira el `<aside>`. El contenedor y el DOM fuera de él quedan intactos. La captura no recupera claves. Las claves de la primera vista cliente se aplican al adoptar los nodos y gobiernan la identidad en los parches posteriores.
 

@@ -106,11 +106,18 @@ async function dumpScenario({ scenario, bundle, markup, chromiumArgs }) {
     const page = join(dir, "case.html");
     const moduleURL = `data:text/javascript;base64,${Buffer.from(bundle).toString("base64")}`;
     const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data:">';
-    await writeFile(page, markup.replace("<title>", `${csp}<title>`).replace("</html>", `<pre id="result"></pre><script>
+    await writeFile(page, markup.replace("<title>", `${csp}<title>`).replace("</html>", `<script>
+      // Do not give a scenario that mounts on body any harness children to adopt.
+      document.currentScript.remove();
       const errors = [];
       addEventListener("error", event => errors.push(event.message));
       (${scenario})(${JSON.stringify(moduleURL)}).then(actual => ({ actual }), error => ({ failure: String(error.stack) }))
-        .then(result => document.querySelector("#result").textContent = encodeURIComponent(JSON.stringify({ ...result, errors })));
+        .then(result => {
+          const report = document.createElement("pre");
+          report.id = "result";
+          report.textContent = encodeURIComponent(JSON.stringify({ ...result, errors }));
+          document.body.append(report);
+        });
     </script></html>`));
     const { stdout } = await promisify(execFile)(process.env.CHROME_DUMP_BINARY, [
       "--headless=new", "--disable-background-networking", "--disable-component-update", "--no-first-run",
@@ -128,31 +135,152 @@ async function dumpScenario({ scenario, bundle, markup, chromiumArgs }) {
   }
 }
 
-test("Axiu: publishes accumulated private writes in row order for each mounted consumer", async () => {
+test("Axiu active root: rejects a second mount without changing either destination", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { receiveStatuses, statusViews } = await import(moduleURL);
-      const { firstStatusHost, secondStatusHost, firstStatusView, secondStatusView } = statusViews();
+      const { capabilityRuntime: { element, mount } } = await import(moduleURL);
+      const host = document.querySelector("#host");
+      const sibling = document.createElement("section");
+      const existing = document.createElement("p");
+      existing.textContent = "Existing";
+      sibling.append(existing);
+      host.after(sibling);
+
+      let clicks = 0;
+      mount("#host", () => element("button", { onclick: () => { clicks++; }, children: String(clicks) }));
+      const button = host.querySelector("button");
+      const observer = new MutationObserver(() => {});
+      for (const target of [host, sibling]) {
+        observer.observe(target, { subtree: true, childList: true, attributes: true, characterData: true });
+      }
+      let attemptedRenders = 0;
+      const refused = [["same target", host], ["different target", sibling]].map(([label, target]) => {
+        try {
+          mount(target, () => {
+            attemptedRenders++;
+            return element("p", { children: "Replacement" });
+          });
+          return [label, false];
+        } catch (error) {
+          return [label, error instanceof Error];
+        }
+      });
+      const mutations = observer.takeRecords().length;
+      observer.disconnect();
+      button.click();
+      return { refused, attemptedRenders, mutations, firstStillActive: button === host.querySelector("button") && button.textContent === "1",
+        siblingUntouched: sibling.firstElementChild === existing && existing.textContent === "Existing" };
+    },
+    expected: { refused: [["same target", true], ["different target", true]], attemptedRenders: 0, mutations: 0,
+      firstStillActive: true, siblingUntouched: true },
+  });
+});
+
+test("Axiu active root: rejects reentrant mount throughout initialization", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { element, mount, unmount, getAppState } } = await import(moduleURL);
+      const sibling = document.createElement("section");
+      const foreign = document.createElement("output");
+      foreign.textContent = "Existing";
+      sibling.append(foreign);
+      document.body.append(sibling);
+      let renders = 0;
+      let boundary;
+      const refused = [];
+      const attempt = (source) => {
+        if (boundary !== source) return;
+        boundary = null;
+        try {
+          mount(sibling, () => { renders++; return element("output", { children: "Inner" }); });
+          refused.push(false);
+        } catch (error) {
+          refused.push(error instanceof TypeError);
+        }
+      };
+      customElements.define("ax-initializing-root", class extends HTMLElement {
+        get firstChild() { attempt("firstChild"); return super.firstChild; }
+        get childNodes() { attempt("childNodes"); return super.childNodes; }
+      });
+      const owned = [];
+      for (const source of ["firstChild", "childNodes", "descriptor"]) {
+        const host = document.createElement("ax-initializing-root");
+        host.append(document.createElement("output"));
+        document.body.append(host);
+        const render = () => element("output", { children: "Outer" });
+        boundary = source;
+        let outerMounted = false;
+        try {
+          mount(host, { get type() { attempt("descriptor"); return render; }, props: {} });
+          outerMounted = true;
+        } catch (error) {
+          if (!(error instanceof TypeError)) { throw error; }
+        }
+        const mounted = host.textContent;
+        unmount();
+        owned.push([outerMounted, mounted, host.textContent, getAppState() === null]);
+      }
+      return { refused, renders, owned, untouched: sibling.firstChild === foreign && foreign.textContent === "Existing" };
+    },
+    expected: { refused: [true, true, true], renders: 0,
+      owned: Array.from({ length: 3 }, () => [true, "Outer", "", true]), untouched: true },
+  });
+});
+
+test("Axiu active root: releases initialization after a throwing destination getter", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { element, mount, unmount, getAppState } } = await import(moduleURL);
+      const failure = new Error("Initialization interrupted");
+      let armed = true;
+      customElements.define("ax-failing-root", class extends HTMLElement {
+        get childNodes() { if (armed) throw failure; return super.childNodes; }
+      });
+      const host = document.createElement("ax-failing-root");
+      const existing = document.createElement("output");
+      existing.textContent = "Existing";
+      host.append(existing);
+      document.body.append(host);
+      const entry = () => element("output", { children: "Recovered" });
+      let propagated = false;
+      try { mount(host, entry); } catch (error) { propagated = error === failure; }
+      const released = getAppState() === null;
+      const untouched = host.firstElementChild === existing && existing.textContent === "Existing";
+      armed = false;
+      mount(host, entry);
+      const recovered = existing.parentNode === host && existing.textContent === "Recovered";
+      unmount();
+      return { propagated, released, untouched, recovered, removed: existing.parentNode === null };
+    },
+    expected: { propagated: true, released: true, untouched: true, recovered: true, removed: true },
+  });
+});
+
+test("Axiu: publishes accumulated private writes in row order across updates and remount", async () => {
+  await checkBoth({
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { update, unmount }, receiveStatuses, statusView } = await import(moduleURL);
+      const firstStatusHost = statusView();
       const first = [...firstStatusHost.querySelectorAll("article")];
-      const second = [...secondStatusHost.querySelectorAll("article")];
       const observer = new MutationObserver(() => {});
       observer.observe(firstStatusHost, { subtree: true, characterData: true });
       receiveStatuses();
       await Promise.resolve();
       receiveStatuses();
       const beforeUpdate = first.map(row => row.textContent);
-      firstStatusView.update();
+      update();
       const published = observer.takeRecords().map(record => first.indexOf(record.target.parentNode));
-      secondStatusView.update();
       receiveStatuses();
-      secondStatusView.update();
-      firstStatusView.update();
+      update();
       observer.disconnect();
+      const retained = first.every((node, i) => firstStatusHost.querySelectorAll("article")[i] === node);
+      unmount();
+      const secondStatusHost = statusView();
+      const second = [...secondStatusHost.querySelectorAll("article")];
       return {
         beforeUpdate, published,
         first: first.map(row => row.textContent), second: second.map(row => row.textContent),
-        retained: first.every((node, i) => firstStatusHost.querySelectorAll("article")[i] === node) &&
-          second.every((node, i) => secondStatusHost.querySelectorAll("article")[i] === node),
+        retained,
       };
     },
     expected: { beforeUpdate: ["Ready", "Ready"], published: [0, 1],
@@ -163,14 +291,14 @@ test("Axiu: publishes accumulated private writes in row order for each mounted c
 test("Axiu: retains reconciliation when a consumer can read a collection through its view", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { EscapingList, mountEscapingList, recordEscapingWrite } = await import(moduleURL);
-      const app = mountEscapingList();
+      const { capabilityRuntime: { update }, EscapingList, mountEscapingList, recordEscapingWrite } = await import(moduleURL);
+      mountEscapingList();
       const row = document.querySelector("#host article");
       recordEscapingWrite();
-      app.update();
+      update();
       const described = EscapingList();
       described.props["ax-for"][0].label = "Changed outside the mounted view";
-      app.update();
+      update();
       return { text: row.textContent, retained: row === document.querySelector("#host article") };
     },
     expected: { text: "Changed outside the mounted view", retained: true },
@@ -180,16 +308,16 @@ test("Axiu: retains reconciliation when a consumer can read a collection through
 test("Axiu: publishes in-place writes from an ancestor directive without replacing rows", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { directiveWriteList, recordExposedWrite } = await import(moduleURL);
-      const { state, host, app } = directiveWriteList();
+      const { capabilityRuntime: { update }, directiveWriteList, recordExposedWrite } = await import(moduleURL);
+      const { state, host } = directiveWriteList();
       const rows = () => [...host.querySelectorAll("article")];
       const initial = rows();
       const read = () => rows().map(row => row.textContent);
       recordExposedWrite();
-      app.update();
+      update();
       const moduleWrite = read();
       state.rename = true;
-      app.update();
+      update();
       return { moduleWrite, directiveWrite: read(), retained: rows().every((row, i) => row === initial[i]) };
     },
     expected: { moduleWrite: ["Renamed in the module", "Second"],
@@ -200,17 +328,17 @@ test("Axiu: publishes in-place writes from an ancestor directive without replaci
 test("Axiu: publishes calculated-index writes once per affected row in list order", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { appendReadings, readingPanel, renameReading } = await import(moduleURL);
-      const { readingHost, readingView } = readingPanel();
+      const { capabilityRuntime: { update }, appendReadings, readingPanel, renameReading } = await import(moduleURL);
+      const { readingHost } = readingPanel();
       const rows = [...readingHost.querySelectorAll("article")];
       const observer = new MutationObserver(() => {});
       observer.observe(readingHost, { subtree: true, characterData: true });
       appendReadings([3, 1, 3]);
       const nextIndex = renameReading(1);
       const before = rows.map(row => row.textContent);
-      readingView.update();
+      update();
       const order = observer.takeRecords().map(record => rows.indexOf(record.target.parentNode));
-      readingView.update();
+      update();
       const repeated = observer.takeRecords().length;
       observer.disconnect();
       return { nextIndex, before, order, repeated, after: rows.map(row => row.textContent),
@@ -224,21 +352,21 @@ test("Axiu: publishes calculated-index writes once per affected row in list orde
 test("Axiu: preserves calculated-index coercion and publishes writes made before an error", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { appendReadings, readingPanel, renameReading, noteReading } = await import(moduleURL);
-      const { readingHost, readingView } = readingPanel();
+      const { capabilityRuntime: { update }, appendReadings, readingPanel, renameReading, noteReading } = await import(moduleURL);
+      const { readingHost } = readingPanel();
       const rows = [...readingHost.querySelectorAll("article")];
       appendReadings([1]);
       let conversions = 0;
       let during;
       renameReading({ valueOf() {
         conversions++;
-        readingView.update();
+        update();
         during = rows.map(row => row.textContent);
         return 1;
       } });
       let error;
       try { appendReadings([3, 4]); } catch (failure) { error = failure.name; }
-      readingView.update();
+      update();
       const afterError = rows.map(row => row.textContent);
       let propertyConversions = 0;
       noteReading({ [Symbol.toPrimitive](hint) {
@@ -246,7 +374,7 @@ test("Axiu: preserves calculated-index coercion and publishes writes made before
         if (hint !== "string") throw new Error("Expected a property key");
         return "0";
       } });
-      readingView.update();
+      update();
       return { conversions, propertyConversions, during, error, afterError, after: rows.map(row => row.textContent),
         retained: rows.every((row, i) => row === readingHost.querySelectorAll("article")[i]) };
     },
@@ -301,8 +429,8 @@ test("Axiu: reconciles unapplied in-place edits when a selection event follows",
 test("Axiu: keeps keyed identity within a sibling scope and remounts retired or changed types", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountPanels } = await import(moduleURL);
-      const { app, state } = mountPanels({ target: document.querySelector("#host") });
+      const { capabilityRuntime: { update }, mountPanels } = await import(moduleURL);
+      const { state } = mountPanels({ target: document.querySelector("#host") });
       const panel = (id) => document.querySelector(`[data-panel="${id}"]`);
       const first = panel(1);
       const retired = panel(2);
@@ -314,7 +442,7 @@ test("Axiu: keeps keyed identity within a sibling scope and remounts retired or 
       state.panels = [{ id: 1, label: "Would change the DOM" }, { id: 1, label: "Duplicate" }];
       let rejectedDuplicate = false;
       try {
-        app.update();
+        update();
       } catch (error) {
         rejectedDuplicate = error instanceof TypeError;
       }
@@ -330,7 +458,7 @@ test("Axiu: keeps keyed identity within a sibling scope and remounts retired or 
       state.panels.push({ id: 2, label: "New panel" });
       state.active = 2;
       state.details[0].article = true;
-      app.update();
+      update();
       const replacement = panel(2);
       const nextDetail = document.querySelector("#details article");
       const mountedSelected = replacement.getAttribute("aria-pressed");
@@ -371,10 +499,10 @@ test("Axiu: keeps keyed identity within a sibling scope and remounts retired or 
 test("Axiu: delegates to the mount target and drops superseded event callbacks", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountPanels } = await import(moduleURL);
+      const { capabilityRuntime: { update }, mountPanels } = await import(moduleURL);
       const host = document.querySelector("#host");
       const outside = document.querySelector("#outside");
-      const { app, state } = mountPanels({ target: host });
+      const { state } = mountPanels({ target: host });
       const action = host.querySelector("#action");
       const total = () => Number(host.querySelector("#total").textContent);
       action.querySelector("span").click();
@@ -388,11 +516,11 @@ test("Axiu: delegates to the mount target and drops superseded event callbacks",
         delegatedToHost = nativeEvent?.currentTarget === host;
         state.total += 10;
       };
-      app.update();
+      update();
       host.querySelector("#action span").click();
       const replaced = total();
       state.action = null;
-      app.update();
+      update();
       host.querySelector("#action span").click();
       const removed = total();
       host.querySelector("#other-action").click();
@@ -415,19 +543,19 @@ test("Axiu: delegates to the mount target and drops superseded event callbacks",
 test("Axiu: clears a keyed list without reviving retired handlers or removing foreign children", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountPanels } = await import(moduleURL);
+      const { capabilityRuntime: { update }, mountPanels } = await import(moduleURL);
       const host = document.querySelector("#host");
-      const { app, state } = mountPanels({ target: host });
+      const { state } = mountPanels({ target: host });
       const list = host.querySelector("#panels");
       const secondary = host.querySelector("#secondary-panels button");
       const retired = list.children[1];
       state.panels = [];
-      app.update();
+      update();
       const cleared = !list.firstChild && !retired.isConnected && retired.textContent === "Panel 2";
       secondary.click();
 
       state.panels.push({ id: 2, label: "Replacement" }, { id: 3, label: "Other" });
-      app.update();
+      update();
       const [replacement, moved] = list.children;
       replacement.click();
       const newHandlerWorks = replacement !== retired && state.active === 2;
@@ -438,12 +566,12 @@ test("Axiu: clears a keyed list without reviving retired handlers or removing fo
       host.append(moved, retired);
       state.panels = [];
       state.active = 0;
-      app.update();
+      update();
       moved.click();
       retired.click();
       secondary.click();
       state.secondaryPanels = [];
-      app.update();
+      update();
       host.append(secondary);
       secondary.click();
       host.querySelector("#other-action").click();
@@ -460,10 +588,10 @@ test("Axiu: clears a keyed list without reviving retired handlers or removing fo
   });
 });
 
-test("Axiu unmount: keeps retired handles and delegated callbacks inert after remount", async () => {
+test("Axiu unmount: keeps retired delegated callbacks inert after remount", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountPanels } = await import(moduleURL);
+      const { capabilityRuntime: { unmount, update }, mountPanels } = await import(moduleURL);
       const host = document.querySelector("#host");
       const foreign = document.createElement("button");
       let foreignClicks = 0;
@@ -472,24 +600,22 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
           foreignClicks++;
         }
       });
-      const { app, state } = mountPanels({ target: host });
+      const { state } = mountPanels({ target: host });
       // Children added after the initial reconciliation remain foreign to Axiu.
       host.prepend(foreign);
       const oldRoot = host.querySelector("main");
       const oldRow = oldRoot.querySelector('[data-panel="2"]');
-      const siblingHost = document.createElement("div");
-      host.after(siblingHost);
-      const sibling = mountPanels({ target: siblingHost });
       const tail = document.createTextNode("Foreign text");
       host.append(tail);
 
       oldRow.click();
       const oldHandlerWasActive = state.active === 2;
-      app.unmount();
+      unmount();
       const ownedNodesRemoved = !oldRoot.isConnected && !oldRow.isConnected;
       state.active = 0;
       state.notice = "Retired edit";
-      app.update();
+      unmount();
+      update();
       const foreignNodesRetained = host.childNodes.length === 2 && host.firstChild === foreign && host.lastChild === tail;
       foreign.click();
 
@@ -497,26 +623,22 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
       const freshRoot = host.querySelector("main");
       const freshRow = freshRoot.querySelector('[data-panel="2"]');
       const remountReconciled = !foreign.isConnected && !tail.isConnected;
-      app.unmount();
-      app.update();
 
       // Bring the original row back into the native propagation path, without mounting it in Axiu.
       host.append(oldRow);
       oldRow.click();
       oldRow.remove();
       freshRow.click();
-      siblingHost.querySelector("#other-action").click();
       return {
         oldHandlerWasActive, ownedNodesRemoved, foreignNodesRetained, foreignClicks, remountReconciled,
         oldHandlerRetired: state.active === 0,
         freshRootRetained: freshRoot !== oldRoot && freshRoot.parentNode === host && host.querySelectorAll("main").length === 1,
         freshRowWorks: freshRow !== oldRow && fresh.state.active === 2 && freshRow.getAttribute("aria-pressed") === "true",
-        siblingStillUpdates: sibling.state.total === 100 && siblingHost.querySelector("#total").textContent === "100",
       };
     },
     expected: {
       oldHandlerWasActive: true, ownedNodesRemoved: true, foreignNodesRetained: true, foreignClicks: 1, remountReconciled: true,
-      oldHandlerRetired: true, freshRootRetained: true, freshRowWorks: true, siblingStillUpdates: true,
+      oldHandlerRetired: true, freshRootRetained: true, freshRowWorks: true,
     },
   });
 });
@@ -524,14 +646,14 @@ test("Axiu unmount: keeps retired handles and delegated callbacks inert after re
 test("Axiu unmount: runs cleanup once without reviving the root from a cleanup callback", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountUnmountResources } = await import(moduleURL);
+      const { capabilityRuntime: { unmount, update }, mountUnmountResources } = await import(moduleURL);
       let cleanupAttempts = 0;
-      const { app, ref, lifecycle, refEvents, observer, counts } = mountUnmountResources({
+      const { ref, lifecycle, refEvents, observer, counts } = mountUnmountResources({
         target: "#host",
         onCleanup: () => {
           if (++cleanupAttempts === 1) {
-            app.update();
-            app.unmount();
+            update();
+            unmount();
           }
         },
       });
@@ -546,7 +668,7 @@ test("Axiu unmount: runs cleanup once without reviving the root from a cleanup c
       const refBefore = refEvents.splice(0);
       const rendersBefore = counts().renders;
 
-      app.unmount();
+      unmount();
       const detachedOnReturn = !root.isConnected && !sibling.isConnected && host.querySelector("#unmount-resources") === null;
       const foreignRetained = host.childNodes.length === 1 && host.firstChild === foreign;
       const phasesOnReturn = lifecycle.splice(0);
@@ -555,8 +677,8 @@ test("Axiu unmount: runs cleanup once without reviving the root from a cleanup c
       const objectRefCleared = ref.current === null;
       root.setAttribute("data-probe", "after");
       const observerStopped = observer.takeRecords().length === 0;
-      app.unmount();
-      app.update();
+      unmount();
+      update();
 
       return {
         observerWasActive, observerStopped, objectRefWasAttached, objectRefCleared,
@@ -578,20 +700,20 @@ for (const phase of ["patch", "commit", "event"]) {
   test(`Axiu unmount: completes a request from ${phase} in the same turn without restarting the update`, async () => {
     await checkBoth({
       scenario: async (moduleURL) => {
-        const { mountUnmountRequest } = await import(moduleURL);
+        const { capabilityRuntime: { unmount, update }, mountUnmountRequest } = await import(moduleURL);
         const host = document.querySelector("#host");
         const phase = host.dataset.phase;
         let requests = 0;
-        const { app, state } = mountUnmountRequest({
+        const { state } = mountUnmountRequest({
           target: "#host",
           phase,
           request: () => {
             if (++requests === 1) {
               if (phase !== "event") {
                 // Queue another pass while the current update is active.
-                app.update();
+                update();
               }
-              app.unmount();
+              unmount();
             }
           },
         });
@@ -601,7 +723,7 @@ for (const phase of ["patch", "commit", "event"]) {
         if (phase === "event") {
           root.querySelector("button").click();
         } else {
-          app.update();
+          update();
         }
         return {
           requests, extraRenders: state.renders - rendersBefore, commitResourceOpen: state.commitResourceOpen,
@@ -652,9 +774,9 @@ test("Axiu: delegates to the current ancestor handler after a synchronous update
 test("Axiu: dispatches with the applied row and reads its properties and methods at click time", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountRowsWithLocalReceiver, mountSharedRows } = await import(moduleURL);
+      const { capabilityRuntime: { unmount, update }, mountRowsWithLocalReceiver, mountSharedRows } = await import(moduleURL);
       const host = document.querySelector("#host");
-      const { app, state } = mountSharedRows("#host");
+      const { state } = mountSharedRows("#host");
       const list = host.querySelector("#shared-rows");
       const [first, second] = list.children;
       const button = first.firstElementChild;
@@ -667,29 +789,21 @@ test("Axiu: dispatches with the applied row and reads its properties and methods
       state.record = function (label) {
         this.log.push(`current:${label}`);
         state.panels[0] = { id: old.id, label: "Ancestor edit" };
-        app.update();
+        update();
       };
       button.click();
       const textAfterDispatch = button.textContent;
 
       state.panels.pop();
-      app.update();
+      update();
       host.append(second);
       second.firstElementChild.click();
 
       state.panels = [];
-      app.update();
+      update();
       const cleared = !list.firstChild;
       host.append(first);
       button.click();
-      const other = document.createElement("div");
-      host.after(other);
-      const { seen, advance } = mountRowsWithLocalReceiver(other);
-      const localButton = other.querySelector("button");
-      localButton.click();
-      advance();
-      localButton.click();
-
       // A fixed row can also be a primitive with a member key. Zero signs remain observable.
       const record = state.record;
       const log = state.log.slice();
@@ -701,10 +815,10 @@ test("Axiu: dispatches with the applied row and reads its properties and methods
       try {
         state.record = function (label) { signedZero = label; };
         state.panels = [-0];
-        app.update();
+        update();
         const zero = list.firstElementChild;
         state.panels[0] = +0;
-        app.update();
+        update();
         zero.firstElementChild.click();
         signedZero = { retained: list.firstElementChild === zero, label: signedZero };
       } finally {
@@ -712,6 +826,14 @@ test("Axiu: dispatches with the applied row and reads its properties and methods
         delete Number.prototype.label;
         state.record = record;
       }
+      unmount();
+      const other = document.createElement("div");
+      host.after(other);
+      const { seen, advance } = mountRowsWithLocalReceiver(other);
+      const localButton = other.querySelector("button");
+      localButton.click();
+      advance();
+      localButton.click();
       return { retained, replacedText, textAfterDispatch, cleared, log, seen, signedZero };
     },
     expected: {
@@ -729,32 +851,32 @@ test("Axiu: dispatches with the applied row and reads its properties and methods
 test("Axiu: compiled list edits and moves preserve retained rows and reject a conflicting append", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountSharedRows } = await import(moduleURL);
-      const { app, state } = mountSharedRows("#host");
+      const { capabilityRuntime: { update }, mountSharedRows } = await import(moduleURL);
+      const { state } = mountSharedRows("#host");
       const list = document.querySelector("#shared-rows");
       const originals = Array.from(list.children);
       const labels = () => Array.from(list.children, (row) => row.textContent);
       state.panels[0].label = "Changed before append";
       state.panels.push({ id: 2, label: "Conflicting key" });
       let rejected = false;
-      try { app.update(); } catch (error) { rejected = error instanceof TypeError; }
+      try { update(); } catch (error) { rejected = error instanceof TypeError; }
       const intact = list.children.length === 2 && list.firstElementChild === originals[0] && labels()[0] === "First";
       state.panels.pop();
       state.panels.push({ id: 8, label: "Third" }, { id: 4, label: "Fourth" }, { id: 9, label: "Fifth" });
-      app.update();
+      update();
       const appended = list.children[0] === originals[0] && list.children[1] === originals[1] && labels();
       const mounted = Array.from(list.children);
       [state.panels[0], state.panels[4]] = [state.panels[4], state.panels[0]];
       state.panels[2].label = "Edited during move";
-      app.update();
+      update();
       const moved = [4, 1, 2, 3, 0].every((prior, i) => list.children[i] === mounted[prior]) && labels();
       state.panels.reverse();
-      app.update();
+      update();
       const reversed = [0, 3, 2, 1, 4].every((prior, i) => list.children[i] === mounted[prior]) && labels();
       state.panels.splice(1, 1);
-      app.update();
+      update();
       [state.panels[0], state.panels[3]] = [state.panels[3], state.panels[0]];
-      app.update();
+      update();
       const movedAfterRemoval = [4, 2, 1, 0].every((prior, i) => list.children[i] === mounted[prior]) && labels();
       return { rejected, intact, appended, moved, reversed, movedAfterRemoval };
     },
@@ -772,14 +894,14 @@ test("Axiu: compiled list edits and moves preserve retained rows and reject a co
 test("Axiu: isolated selection leaves unrelated panel DOM untouched", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountPanels } = await import(moduleURL);
-      const { app, state } = mountPanels({ target: "#host", size: 10_000 });
+      const { capabilityRuntime: { update }, mountPanels } = await import(moduleURL);
+      const { state } = mountPanels({ target: "#host", size: 10_000 });
       const region = document.querySelector("#panels");
       const select = (id) => region.querySelector(`[data-panel="${id}"]`).click();
       const selected = () => [...region.querySelectorAll('[aria-pressed="true"]')].map((node) => node.dataset.panel);
       const initial = selected();
       state.active = 10_001;
-      app.update();
+      update();
       const absent = selected();
 
       // This bounds DOM effects, not how many entries JavaScript read.
@@ -815,8 +937,8 @@ test("Axiu: isolated selection leaves unrelated panel DOM untouched", async () =
 test("Axiu: updates selection across immutable regions when it comes from a value or getter", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountFrozenPanels } = await import(moduleURL);
-      const { app, state } = mountFrozenPanels({ target: "#host", size: 10_000 });
+      const { capabilityRuntime: { update }, mountFrozenPanels } = await import(moduleURL);
+      const { state } = mountFrozenPanels({ target: "#host", size: 10_000 });
       const chosen = (scope, attr) => document.querySelector(`${scope} [aria-current=true]`)?.getAttribute(attr) ?? null;
       const visible = () => [chosen("#frozen-panels", "data-panel"), chosen("#frozen-summary", "data-summary")];
       const initial = visible();
@@ -831,7 +953,7 @@ test("Axiu: updates selection across immutable regions when it comes from a valu
       const panelOnly = visible();
       let reads = 0;
       Object.defineProperty(state, "active", { get: () => { reads++; return 2; } });
-      app.update();
+      update();
       return {
         initial, both, panelOnly, accessorSelection: visible(), reads,
         samePanel: document.querySelector("[data-panel='2']") === panel,
@@ -872,8 +994,8 @@ test("Axiu: preserves the final class when JSX attributes share a DOM target", a
 test("Axiu: binds nested nodes across static gaps and text between siblings", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountNestedPanels } = await import(moduleURL);
-      const { panels, seen, app } = mountNestedPanels("#host");
+      const { capabilityRuntime: { update }, mountNestedPanels } = await import(moduleURL);
+      const { panels, seen } = mountNestedPanels("#host");
       const rows = () => [...document.querySelectorAll("#host article")];
       const [first, second] = rows();
       const label = second.querySelector("div span");
@@ -882,7 +1004,7 @@ test("Axiu: binds nested nodes across static gaps and text between siblings", as
 
       panels[1].label = "Revised";
       panels.reverse();
-      app.update();
+      update();
       second.querySelector("a").click();
 
       return {
@@ -903,8 +1025,8 @@ test("Axiu: binds nested nodes across static gaps and text between siblings", as
 test("Axiu: prepares clones without exposing placeholders or changing classes", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountPreparedRows } = await import(moduleURL);
-      const { rows, app } = mountPreparedRows("#host");
+      const { capabilityRuntime: { update }, mountPreparedRows } = await import(moduleURL);
+      const { rows } = mountPreparedRows("#host");
       const articles = [...document.querySelectorAll("article")];
       const initial = [articles[0].firstChild.hasChildNodes(), articles[1].querySelector("b")?.textContent,
         articles[2].firstChild.textContent, ...articles.map(row => row.getAttribute("class")),
@@ -913,7 +1035,7 @@ test("Axiu: prepares clones without exposing placeholders or changing classes", 
       rows[0].selected = true;
       rows[1].content = undefined;
       rows[1].selected = false;
-      app.update();
+      update();
       return { initial, retained: articles.every((row, i) => document.querySelectorAll("article")[i] === row),
         later: [articles[0].firstChild.textContent, articles[0].getAttribute("class"),
           articles[1].firstChild.hasChildNodes(), articles[1].getAttribute("class"),
@@ -927,8 +1049,8 @@ test("Axiu: prepares clones without exposing placeholders or changing classes", 
 test("Axiu: stops remaining props after a directive returns false without blocking children", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountDirectiveGate } = await import(moduleURL);
-      const { state, app } = mountDirectiveGate("#host");
+      const { capabilityRuntime: { update }, mountDirectiveGate } = await import(moduleURL);
+      const { state } = mountDirectiveGate("#host");
       const panel = document.querySelector("#directive-gate");
       const read = () => ({
         before: panel.getAttribute("data-before"),
@@ -938,11 +1060,11 @@ test("Axiu: stops remaining props after a directive returns false without blocki
       });
       const mounted = read();
       state.label = "Still blocked";
-      app.update();
+      update();
       const blocked = read();
       state.blocked = false;
       state.label = "Open";
-      app.update();
+      update();
       return { mounted, blocked, open: read() };
     },
     expected: {
@@ -956,14 +1078,14 @@ test("Axiu: stops remaining props after a directive returns false without blocki
 test("Axiu: skips a kept subtree and commits lifecycle effects when its token changes", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountLifecyclePanel } = await import(moduleURL);
-      const { state, app, events } = mountLifecyclePanel("#host");
+      const { capabilityRuntime: { update }, mountLifecyclePanel } = await import(moduleURL);
+      const { state, events } = mountLifecyclePanel("#host");
       const panel = document.querySelector("#lifecycle-panel");
       const mounted = events.splice(0);
 
       state.revision = "Skipped";
       state.expanded = true;
-      app.update();
+      update();
       const kept = {
         events: events.splice(0),
         revision: panel.getAttribute("data-revision"),
@@ -973,19 +1095,19 @@ test("Axiu: skips a kept subtree and commits lifecycle effects when its token ch
 
       state.keep++;
       state.revision = "Applied";
-      app.update();
+      update();
       const cleanupsBeforeUpdate = events.splice(0);
-      const update = cleanupsBeforeUpdate.pop() ?? null;
+      const updateEffect = cleanupsBeforeUpdate.pop() ?? null;
       const retained = document.querySelector("#lifecycle-panel") === panel;
 
       state.visible = false;
-      app.update();
+      update();
       const cleanupsBeforeRemove = events.splice(0);
       const remove = cleanupsBeforeRemove.pop()?.slice(0, 2) ?? null;
       const detached = !panel.isConnected && document.querySelector("#lifecycle-panel") === null;
-      app.update();
+      update();
 
-      return { mounted, kept, retained, cleanupsBeforeUpdate: cleanupsBeforeUpdate.sort(), update,
+      return { mounted, kept, retained, cleanupsBeforeUpdate: cleanupsBeforeUpdate.sort(), update: updateEffect,
         cleanupsBeforeRemove: cleanupsBeforeRemove.sort(), remove, detached, repeatedRemoval: events };
     },
     expected: {
@@ -1011,25 +1133,25 @@ test("Axiu: skips a kept subtree and commits lifecycle effects when its token ch
 test("Axiu: reorders keyed nodes without remounting and retires subtrees in postorder", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountLifecycleRows } = await import(moduleURL);
-      const { state, app, events } = mountLifecycleRows("#host");
+      const { capabilityRuntime: { update }, mountLifecycleRows } = await import(moduleURL);
+      const { state, events } = mountLifecycleRows("#host");
       const list = document.querySelector("#lifecycle-rows");
       const [first, second] = list.children;
       const mounted = events.splice(0).sort(([a], [b]) => a - b);
 
       state.rows.reverse();
-      app.update();
+      update();
       const reordered = list.children[0] === second && list.children[1] === first;
       // A retained row may be patched. Reordering itself must not retire or create it.
       const remounts = events.splice(0).filter(([, phase]) => phase === "create" || phase.startsWith("remove-"));
 
       state.rows.pop();
-      app.update();
+      update();
       const retired = events.splice(0).filter(([id]) => id === 1);
       const survivor = list.children.length === 1 && list.firstElementChild === second;
 
       state.rows = [];
-      app.update();
+      update();
       return { mounted, reordered, remounts, retired, survivor, cleared: !list.firstElementChild, clearedEvents: events };
     },
     expected: {
@@ -1053,8 +1175,8 @@ test("Axiu: reorders keyed nodes without remounting and retires subtrees in post
 test("Axiu: applies a registered ax- directive before child reconciliation on every patch", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountDirectiveFormatter } = await import(moduleURL);
-      const { state, app, previous } = mountDirectiveFormatter("#host");
+      const { capabilityRuntime: { update }, mountDirectiveFormatter } = await import(moduleURL);
+      const { state, previous } = mountDirectiveFormatter("#host");
       const output = document.querySelector("#directive-format");
       const read = () => ({
         text: output.textContent,
@@ -1066,11 +1188,11 @@ test("Axiu: applies a registered ax- directive before child reconciliation on ev
       });
       const mounted = read();
       state.label = "Skipped";
-      app.update();
+      update();
       const kept = read();
       state.keep++;
       state.label = "Ready";
-      app.update();
+      update();
       return { mounted, kept, updated: read(), previous, retained: document.querySelector("#directive-format") === output };
     },
     expected: {
@@ -1086,20 +1208,20 @@ test("Axiu: applies a registered ax- directive before child reconciliation on ev
 test("Axiu: honors a directive that replaces the renderer of a compiled list", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountDirectiveRepeater } = await import(moduleURL);
-      const { state, app } = mountDirectiveRepeater("#host");
+      const { capabilityRuntime: { update }, mountDirectiveRepeater } = await import(moduleURL);
+      const { state } = mountDirectiveRepeater("#host");
       const rows = () => [...document.querySelectorAll("#directive-repeater li")];
       const initial = rows();
       const read = () => rows().map(row => row.textContent);
       const mounted = read();
       state.mode = "copy";
-      app.update();
+      update();
       const copied = read();
       state.mode = "edited";
-      app.update();
+      update();
       const edited = read();
       state.mode = "original";
-      app.update();
+      update();
       return { mounted, copied, edited, restored: read(), retained: rows().every((row, i) => row === initial[i]) };
     },
     expected: {
@@ -1112,18 +1234,18 @@ test("Axiu: honors a directive that replaces the renderer of a compiled list", a
 test("Axiu: reconciles the collection replaced by a directive and reports the last applied rows", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountDirectiveFilteredList } = await import(moduleURL);
-      const { state, app, previous } = mountDirectiveFilteredList("#host");
+      const { capabilityRuntime: { update }, mountDirectiveFilteredList } = await import(moduleURL);
+      const { state, previous } = mountDirectiveFilteredList("#host");
       const rows = () => [...document.querySelectorAll("#directive-filter li")];
       const [first, second, third] = rows();
       const read = () => rows().map(row => row.textContent);
       state.exclude = 2;
-      app.update();
+      update();
       const filtered = read();
       const removed = !second.isConnected;
       const retained = rows()[0] === first && rows()[1] === third;
       state.exclude = 1;
-      app.update();
+      update();
       return { filtered, removed, retained, updated: read(), thirdRetained: rows()[1] === third, previous };
     },
     expected: { filtered: ["First", "Third"], removed: true, retained: true, updated: ["Second", "Third"],
@@ -1134,20 +1256,20 @@ test("Axiu: reconciles the collection replaced by a directive and reports the la
 test("Axiu: removes attributes written before a late directive registration", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountLateDirective } = await import(moduleURL);
-      const { state, app, register } = mountLateDirective("#host");
+      const { capabilityRuntime: { update }, mountLateDirective } = await import(moduleURL);
+      const { state, register } = mountLateDirective("#host");
       const omitted = document.querySelector("#directive-omitted");
       const consumed = document.querySelector("#directive-consumed");
       const mounted = [omitted.getAttribute("ax-contract-late"), consumed.getAttribute("ax-contract-late-consumed")];
       register();
       state.omit = true;
-      app.update();
+      update();
       const afterRegistration = { omitted: omitted.hasAttribute("ax-contract-late"),
         consumed: consumed.hasAttribute("ax-contract-late-consumed"), effect: consumed.getAttribute("data-consumed"),
         retained: document.querySelector("#directive-omitted") === omitted && document.querySelector("#directive-consumed") === consumed };
       consumed.setAttribute("ax-contract-late-consumed", "Independent");
       state.omitConsumed = true;
-      app.update();
+      update();
       return { mounted, afterRegistration, independent: consumed.getAttribute("ax-contract-late-consumed") };
     },
     expected: { mounted: ["A", "B"], afterRegistration: { omitted: false, consumed: false, effect: "B", retained: true },
@@ -1158,8 +1280,8 @@ test("Axiu: removes attributes written before a late directive registration", as
 test("Axiu built-ins: ax-html strips event attributes while rendering allowed markup", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountHtmlPanel } = await import(moduleURL);
-      const { app, state } = mountHtmlPanel("#host");
+      const { capabilityRuntime: { update }, mountHtmlPanel } = await import(moduleURL);
+      const { state } = mountHtmlPanel("#host");
       const panel = document.querySelector("#html-panel");
       const read = () => ({
         eventAttribute: panel.querySelector("[onclick], [onmouseover]") !== null,
@@ -1169,10 +1291,10 @@ test("Axiu built-ins: ax-html strips event attributes while rendering allowed ma
       });
       const mounted = read();
       state.markup = '<em onmouseover="">Second</em>';
-      app.update();
+      update();
       const updated = read();
       state.markup = "";
-      app.update();
+      update();
       return {
         mounted,
         updated,
@@ -1193,12 +1315,12 @@ test("Axiu built-ins: ax-html stays empty without native sanitization", async ()
   await checkBoth({
     chromiumArgs: ["--disable-blink-features=SanitizerAPI"],
     scenario: async (moduleURL) => {
-      const { mountHtmlPanel } = await import(moduleURL);
-      const { app, state } = mountHtmlPanel("#host");
+      const { capabilityRuntime: { update }, mountHtmlPanel } = await import(moduleURL);
+      const { state } = mountHtmlPanel("#host");
       const panel = document.querySelector("#html-panel");
       const mountedEmpty = !panel.hasChildNodes();
       state.markup = "<em>Updated text</em>";
-      app.update();
+      update();
       return { sanitizerUnavailable: typeof panel.setHTML !== "function", mountedEmpty, updatedEmpty: !panel.hasChildNodes() };
     },
     expected: { sanitizerUnavailable: true, mountedEmpty: true, updatedEmpty: true },
@@ -1208,8 +1330,8 @@ test("Axiu built-ins: ax-html stays empty without native sanitization", async ()
 test("Axiu built-ins: ax-if retires a keyed row without disturbing its neighbors", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountConditionalRows } = await import(moduleURL);
-      const { app, state, events } = mountConditionalRows("#host");
+      const { capabilityRuntime: { update }, mountConditionalRows } = await import(moduleURL);
+      const { state, events } = mountConditionalRows("#host");
       const rows = () => [...document.querySelectorAll("#host li")];
       const order = () => rows().map(row => row.dataset.row);
       const [first, third] = rows();
@@ -1217,25 +1339,25 @@ test("Axiu built-ins: ax-if retires a keyed row without disturbing its neighbors
       const mounted = order();
 
       state.rows.reverse();
-      app.update();
+      update();
       const reordered = order();
       const whileHidden = events.splice(0);
 
       middle.visible = true;
-      app.update();
+      update();
       const shown = order();
       const second = rows()[1];
       const created = events.splice(0);
 
       middle.visible = false;
-      app.update();
-      app.update();
+      update();
+      update();
       const hiddenAgain = order();
       const detached = !second.isConnected;
       const retired = events.splice(0);
 
       middle.visible = true;
-      app.update();
+      update();
       const [lastThird, newSecond, lastFirst] = rows();
       return {
         mounted, reordered, whileHidden, shown, created, hiddenAgain, detached, retired,
@@ -1265,13 +1387,13 @@ test("Axiu built-ins: ax-if retires a keyed row without disturbing its neighbors
 test("Axiu built-ins: ax-if retained patch cleans the previous DOM before a custom directive", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountConditionalCleanup } = await import(moduleURL);
-      const { app, state, events } = mountConditionalCleanup("#host");
+      const { capabilityRuntime: { update }, mountConditionalCleanup } = await import(moduleURL);
+      const { state, events } = mountConditionalCleanup("#host");
       const node = document.querySelector("#conditional-cleanup");
       const child = node.firstElementChild;
       events.length = 0;
       state.label = "next";
-      app.update();
+      update();
       return { events, retained: node === document.querySelector("#conditional-cleanup") && node.firstElementChild === child };
     },
     expected: { events: ["parent-cleanup:previous:true", "directive:next", "after-condition"], retained: true },
@@ -1281,12 +1403,12 @@ test("Axiu built-ins: ax-if retained patch cleans the previous DOM before a cust
 test("Axiu built-ins: ax-if cuts off later props and retires without repeating patch cleanup", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountConditionalCleanup } = await import(moduleURL);
-      const { app, state, events } = mountConditionalCleanup("#host");
+      const { capabilityRuntime: { update }, mountConditionalCleanup } = await import(moduleURL);
+      const { state, events } = mountConditionalCleanup("#host");
       const node = document.querySelector("#conditional-cleanup");
       events.length = 0;
       state.label = "retire";
-      app.update();
+      update();
       return {
         events,
         detached: !node.isConnected,
@@ -1304,8 +1426,8 @@ test("Axiu built-ins: ax-if cuts off later props and retires without repeating p
 test("Axiu: form defaults do not overwrite live edits", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountFormDefaults } = await import(moduleURL);
-      const { row, app } = mountFormDefaults("#host");
+      const { capabilityRuntime: { update }, mountFormDefaults } = await import(moduleURL);
+      const { row } = mountFormDefaults("#host");
       const form = document.querySelector("form");
       const [text, checkbox] = form.querySelectorAll("input");
       const option = form.querySelector("option");
@@ -1316,14 +1438,14 @@ test("Axiu: form defaults do not overwrite live edits", async () => {
       text.value = "Draft";
       checkbox.click();
       option.selected = false;
-      app.update();
+      update();
       const afterRefresh = live();
 
       Object.assign(row, { value: null, checked: false, selected: false });
-      app.update();
+      update();
       const removed = attributes();
       Object.assign(row, { value: "New default", checked: true, selected: true });
-      app.update();
+      update();
       const afterChange = live();
       form.reset();
       return { initial, afterRefresh, removed, afterChange, reset: live() };
@@ -1336,26 +1458,26 @@ test("Axiu: form defaults do not overwrite live edits", async () => {
 test("Axiu built-ins: ax-show preserves the node and its input across visibility changes and ax-keep", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountShowPanel } = await import(moduleURL);
-      const { app, state } = mountShowPanel("#host");
+      const { capabilityRuntime: { update }, mountShowPanel } = await import(moduleURL);
+      const { state } = mountShowPanel("#host");
       const panel = document.querySelector("#show-panel");
       const input = panel.querySelector("input");
       const visible = () => panel.isConnected && getComputedStyle(panel).display !== "none";
       const initial = visible();
       state.visible = true;
-      app.update();
+      update();
       const kept = visible();
       state.keep++;
-      app.update();
+      update();
       const shown = visible();
       input.value = "Unsaved draft";
       state.keep++;
       state.visible = false;
-      app.update();
+      update();
       const hidden = !visible() && panel.isConnected && panel.contains(input);
       state.keep++;
       state.visible = true;
-      app.update();
+      update();
       return {
         initial, kept, shown, hidden,
         restored: visible() && document.querySelector("#show-panel input") === input,
@@ -1369,24 +1491,24 @@ test("Axiu built-ins: ax-show preserves the node and its input across visibility
 test("Axiu built-ins: ax-text retires JSX children and renders literal text including zero", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountLiteralText } = await import(moduleURL);
-      const { app, state, retired } = mountLiteralText("#host");
+      const { capabilityRuntime: { update }, mountLiteralText } = await import(moduleURL);
+      const { state, retired } = mountLiteralText("#host");
       const panel = document.querySelector("#literal-text");
       const initialChild = panel.querySelector("em");
       const mounted = initialChild?.textContent ?? null;
       state.useText = true;
-      app.update();
+      update();
       const literal = panel.textContent;
       const childElements = panel.childElementCount;
       const removedChild = retired.splice(0);
       state.text = 0;
-      app.update();
+      update();
       const zero = panel.textContent;
       state.text = "";
-      app.update();
+      update();
       const empty = panel.textContent;
       state.useText = false;
-      app.update();
+      update();
       const restored = panel.querySelector("em");
       return { mounted, literal, childElements, removedChild, zero, empty, repeatedRemoval: retired,
         restored: restored?.textContent ?? null, newChild: restored !== initialChild,
@@ -1401,17 +1523,17 @@ test("Axiu built-ins: ax-text retires JSX children and renders literal text incl
 test("Axiu built-ins: ax-text respects directive order and the false short circuit", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountOrderedText } = await import(moduleURL);
-      const { app, state } = mountOrderedText("#host");
+      const { capabilityRuntime: { update }, mountOrderedText } = await import(moduleURL);
+      const { state } = mountOrderedText("#host");
       const read = () => ["text-before-gate", "text-after-gate"].map(id => document.getElementById(id).textContent);
       const mounted = read();
       state.blocked = false;
       state.label = "Second";
-      app.update();
+      update();
       const allowed = read();
       state.blocked = true;
       state.label = "Third";
-      app.update();
+      update();
       return { mounted, allowed, blockedAgain: read() };
     },
     expected: { mounted: ["First", "Fallback"], allowed: ["Second", "Formatted: Second"],
@@ -1422,8 +1544,8 @@ test("Axiu built-ins: ax-text respects directive order and the false short circu
 test("Axiu built-ins: ax-class replaces string and array classes and toggles mapped classes", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountClassPanel } = await import(moduleURL);
-      const { app, state } = mountClassPanel("#host");
+      const { capabilityRuntime: { update }, mountClassPanel } = await import(moduleURL);
+      const { state } = mountClassPanel("#host");
       const read = () => ["class-string", "class-array", "class-map"].map(id =>
         [...document.getElementById(id).classList].sort());
       const mounted = read();
@@ -1431,7 +1553,7 @@ test("Axiu built-ins: ax-class replaces string and array classes and toggles map
       state.tokens = ["theta"];
       state.selected = false;
       state.pending = true;
-      app.update();
+      update();
       return { mounted, updated: read() };
     },
     expected: { mounted: [["alpha", "beta"], ["delta", "gamma"], ["base", "selected"]],
@@ -1442,22 +1564,22 @@ test("Axiu built-ins: ax-class replaces string and array classes and toggles map
 test("Axiu built-ins: ax-ref clears an object ref when omitted or its node retires", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountObjectRef } = await import(moduleURL);
-      const { app, state, ref } = mountObjectRef("#host");
+      const { capabilityRuntime: { update }, mountObjectRef } = await import(moduleURL);
+      const { state, ref } = mountObjectRef("#host");
       const getNode = () => document.querySelector("#object-ref");
       const node = getNode();
       const attached = node !== null && ref.current === node;
       state.assigned = false;
-      app.update();
+      update();
       const omitted = ref.current === null && getNode() === node;
       state.assigned = true;
-      app.update();
+      update();
       const restored = ref.current === node && getNode() === node;
       state.visible = false;
-      app.update();
+      update();
       const retired = ref.current === null && getNode() === null && !node.isConnected;
       state.visible = true;
-      app.update();
+      update();
       return { attached, omitted, restored, retired,
         newRef: getNode() !== null && getNode() !== node && ref.current === getNode() };
     },
@@ -1468,22 +1590,22 @@ test("Axiu built-ins: ax-ref clears an object ref when omitted or its node retir
 test("Axiu built-ins: ax-ref releases a callback on replacement and removal", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountCallbackRef } = await import(moduleURL);
-      const { app, state, events } = mountCallbackRef("#host");
+      const { capabilityRuntime: { update }, mountCallbackRef } = await import(moduleURL);
+      const { state, events } = mountCallbackRef("#host");
       const node = document.querySelector("#callback-ref");
       const mounted = events.splice(0);
       state.label = "Updated";
-      app.update();
+      update();
       const patchedWithSameRef = node.textContent === state.label;
       const sameRef = events.splice(0);
       state.second = true;
-      app.update();
+      update();
       const replaced = events.splice(0).sort();
       const retained = document.querySelector("#callback-ref") === node;
       state.visible = false;
-      app.update();
+      update();
       const removed = events.splice(0).sort();
-      app.update();
+      update();
       return { mounted, patchedWithSameRef, sameRef, replaced, retained, removed, detached: !node.isConnected, repeated: events };
     },
     expected: { mounted: ["first:attach"], patchedWithSameRef: true, sameRef: [], replaced: ["first:null", "first:release", "second:attach"],
@@ -1494,27 +1616,27 @@ test("Axiu built-ins: ax-ref releases a callback on replacement and removal", as
 test("Axiu ax-style: writes or removes the named declarations without restoring a base", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountStylePanel } = await import(moduleURL);
-      const { app, state, styles } = mountStylePanel("#host");
+      const { capabilityRuntime: { update }, mountStylePanel } = await import(moduleURL);
+      const { state, styles } = mountStylePanel("#host");
       const output = document.querySelector("#host output");
       output.style.setProperty("color", "red", "important");
       output.style.setProperty("padding-left", "3px");
       const read = () => [output.style.color, output.style.getPropertyPriority("color"), output.style.zIndex,
         output.style.getPropertyValue("--accent").trim(), output.style.paddingLeft];
       state.enabled = true;
-      app.update();
+      update();
       const applied = read();
 
       styles.color = null;
       styles["--accent"] = undefined;
       delete styles["z-index"];
-      app.update();
+      update();
       const mutated = read();
 
       styles.color = "purple";
-      app.update();
+      update();
       state.enabled = false;
-      app.update();
+      update();
       return { applied, mutated, omitted: read(), retained: output === document.querySelector("#host output") };
     },
     expected: {
@@ -1529,8 +1651,8 @@ test("Axiu ax-style: writes or removes the named declarations without restoring 
 test("Axiu SVG: updates attributes without changing SVG and HTML insertion namespaces", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountSvgDiagram, mountSvgContents } = await import(moduleURL);
-      const { app, state } = mountSvgDiagram("#host");
+      const { capabilityRuntime: { unmount, update }, mountSvgDiagram, mountSvgContents } = await import(moduleURL);
+      const { state } = mountSvgDiagram("#host");
       const svg = document.querySelector("#svg-diagram");
       const group = svg.querySelector("#svg-points");
       const caption = svg.querySelector("#svg-caption");
@@ -1542,7 +1664,7 @@ test("Axiu SVG: updates attributes without changing SVG and HTML insertion names
 
       state.viewBox = "0 0 80 20";
       state.x = 9;
-      app.update();
+      update();
       const retained = group.firstElementChild === circle;
       const updated = [svg.viewBox?.baseVal.width ?? null, circle.cx?.baseVal.value ?? null];
       const correctNamespaces = [svg, group, circle, caption.parentElement, icon, icon.firstElementChild]
@@ -1550,6 +1672,7 @@ test("Axiu SVG: updates attributes without changing SVG and HTML insertion names
 
       const svgTarget = document.createElementNS(svgNS, "svg");
       svg.after(svgTarget);
+      unmount();
       mountSvgContents(svgTarget);
       const directGroup = svgTarget.firstElementChild;
       return { correctNamespaces, retained, initial, updated,
@@ -1564,16 +1687,15 @@ test("Axiu SVG: updates attributes without changing SVG and HTML insertion names
 test("Axiu update control: preventUpdate skips both automatic renders for only the active event", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime, mountActionPanel } = await import(moduleURL);
+      const { capabilityRuntime: { preventUpdate, update }, mountActionPanel } = await import(moduleURL);
       const host = document.querySelector("#host");
       const gate = Promise.withResolvers();
-      const { app, state } = mountActionPanel({ target: host, action: async (state) => {
-        prevent();
+      const { state } = mountActionPanel({ target: host, action: async (state) => {
+        preventUpdate();
         state.value = "Working";
         await gate.promise;
         state.value = "Done";
       } });
-      const prevent = app.preventUpdate?.bind(app) ?? capabilityRuntime.preventUpdate;
       const [run, next] = host.querySelectorAll("button");
       const output = host.querySelector("output");
       const originalRenders = state.renders;
@@ -1582,9 +1704,9 @@ test("Axiu update control: preventUpdate skips both automatic renders for only t
       gate.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
       const suppressed = output.textContent === "Idle" && state.value === "Done" && state.renders === originalRenders;
-      app.update();
+      update();
       const manual = output.textContent;
-      prevent(); // Outside dispatch, this must not suppress the next click.
+      preventUpdate(); // Outside dispatch, this must not suppress the next click.
       next.click();
       return { afterClick, suppressed, manual, nextEvent: output.textContent };
     },
@@ -1592,55 +1714,39 @@ test("Axiu update control: preventUpdate skips both automatic renders for only t
   });
 });
 
-test("Axiu update control: debouncedUpdate coalesces each root's events and discards retired work", async () => {
+test("Axiu update control: debouncedUpdate coalesces events on the active root", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime, mountActionPanel, waitForOutput } = await import(moduleURL);
+      const { capabilityRuntime: { debouncedUpdate }, mountActionPanel, waitForOutput } = await import(moduleURL);
       const host = document.querySelector("#host");
-      const siblingHost = document.createElement("div");
-      const retiredHost = document.createElement("div");
-      host.after(siblingHost, retiredHost);
-      const mountSearch = (target) => {
-        let edits = 0;
-        const { app, state } = mountActionPanel({ target, action: (state) => {
-          state.value = `Edit ${++edits}`;
-          const debounce = app.debouncedUpdate?.bind(app) ?? capabilityRuntime.debouncedUpdate;
-          debounce(20);
-        } });
-        return { app, state, baseline: state.renders };
-      };
-      const first = mountSearch(host);
-      const sibling = mountSearch(siblingHost);
-      const retired = mountSearch(retiredHost);
+      let edits = 0;
+      const { state } = mountActionPanel({ target: host, action: (state) => {
+        state.value = `Edit ${++edits}`;
+        debouncedUpdate(0);
+      } });
+      const baseline = state.renders;
       const run = host.querySelector("button");
       const output = host.querySelector("output");
-      const siblingOutput = siblingHost.querySelector("output");
       run.click();
-      retiredHost.querySelector("button").click();
-      retired.app.unmount();
-      const replacement = mountSearch(retiredHost);
-      const replacementOutput = retiredHost.querySelector("output");
       run.click();
-      siblingHost.querySelector("button").click();
-      const immediate = [output.textContent, siblingOutput.textContent];
+      const immediate = output.textContent;
 
-      await Promise.all([waitForOutput(output, "Edit 2"), waitForOutput(siblingOutput, "Edit 1")]);
-      const passes = [first.state.renders - first.baseline, sibling.state.renders - sibling.baseline];
-      first.state.value = "Outside event";
-      first.app.debouncedUpdate(0);
+      await waitForOutput(output, "Edit 2");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const passes = state.renders - baseline;
+      state.value = "Outside event";
+      debouncedUpdate(0);
       await waitForOutput(output, "Outside event");
-      return { immediate, passes, siblingUnaffected: siblingOutput.textContent === "Edit 1" && sibling.state.renders === sibling.baseline + 1,
-        retiredInert: retired.state.renders === retired.baseline,
-        replacementUntouched: replacement.state.renders === replacement.baseline && replacementOutput.textContent === "Idle" };
+      return { immediate, passes, outsideEvent: output.textContent };
     },
-    expected: { immediate: ["Idle", "Idle"], passes: [1, 1], siblingUnaffected: true, retiredInert: true, replacementUntouched: true },
+    expected: { immediate: "Idle", passes: 1, outsideEvent: "Outside event" },
   });
 });
 
-test("Axiu async callbacks: ignore settlement from an unmounted app after remount", async () => {
+test("Axiu async callbacks: ignore a retired root's promise settlement and timer after remount", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountActionPanel } = await import(moduleURL);
+      const { capabilityRuntime: { debouncedUpdate, unmount }, mountActionPanel } = await import(moduleURL);
       const host = document.querySelector("#host");
       const gate = Promise.withResolvers();
       const retired = mountActionPanel({ target: host, action: async (state) => {
@@ -1649,7 +1755,8 @@ test("Axiu async callbacks: ignore settlement from an unmounted app after remoun
       } });
       host.querySelector("button").click();
       const pending = host.querySelector("output").textContent;
-      retired.app.unmount();
+      debouncedUpdate(0);
+      unmount();
       const replacement = mountActionPanel({ target: host, action: () => {} });
       const before = [retired.state.renders, replacement.state.renders];
       gate.resolve("Late result");
@@ -1745,32 +1852,33 @@ test("Axiu function hooks: retain keyed lifetimes through a move and clean each 
     scenario: async (moduleURL) => {
       const { capabilityRuntime, mountHookedRows } = await import(moduleURL);
       const host = document.querySelector("#host");
-      const { app, state, events } = mountHookedRows({ target: host, hooks: capabilityRuntime });
+      const { update } = capabilityRuntime;
+      const { state, events } = mountHookedRows({ target: host, hooks: capabilityRuntime });
       const row = (id) => host.querySelector(`[data-hook-row="${id}"]`);
       const first = row(7);
       const second = row(11);
       const mounted = events.splice(0).sort(([a], [b]) => a - b);
 
       state.rows[0] = { id: 7, label: "Updated" };
-      app.update();
+      update();
       const updated = events.splice(0).filter(([id]) => id === 7);
-      const update = updated.pop();
+      const updateEffect = updated.pop();
 
       state.rows.reverse();
-      app.update();
+      update();
       const moveKeptNodes = host.querySelector("output") === second && row(7) === first;
       const moveDidNotEndLifetime = events.splice(0).every(([, phase]) => phase !== "create" && phase !== "remove");
 
       state.rows.pop();
-      app.update();
+      update();
       const retired = events.splice(0).filter(([id]) => id === 7);
       const remove = retired.pop();
       const detached = !first.isConnected && row(11) === second;
 
       state.rows.push({ id: 7, label: "New" });
-      app.update();
+      update();
       const newLifetime = events.splice(0).filter(([id]) => id === 7);
-      return { mounted, update, updateCleanup: updated.sort(), moveKeptNodes, moveDidNotEndLifetime,
+      return { mounted, update: updateEffect, updateCleanup: updated.sort(), moveKeptNodes, moveDidNotEndLifetime,
         remove, retirementCleanup: retired.sort(), detached, newLifetime, newNode: row(7) !== first };
     },
     expected: {
@@ -1787,6 +1895,7 @@ test("Axiu function hooks: async onCreate publishes its result only to the curre
   await checkBoth({
     scenario: async (moduleURL) => {
       const { capabilityRuntime, mountAsyncCreate, mountActionPanel, waitForOutput } = await import(moduleURL);
+      const { unmount } = capabilityRuntime;
       const host = document.querySelector("#host");
       const retiredHost = document.createElement("div");
       host.after(retiredHost);
@@ -1798,19 +1907,21 @@ test("Axiu function hooks: async onCreate publishes its result only to the curre
         activeStarts++;
         return activeGate.promise;
       } });
-      const retired = mountAsyncCreate({ target: retiredHost, hooks: capabilityRuntime, load: () => {
+      const activeOutput = host.querySelector("output");
+      const pending = activeOutput.textContent;
+      activeGate.resolve("Ready");
+      await waitForOutput(activeOutput, "Ready");
+      unmount();
+      mountAsyncCreate({ target: retiredHost, hooks: capabilityRuntime, load: () => {
         retiredStarts++;
         return retiredGate.promise;
       } });
-      const activeOutput = host.querySelector("output");
-      const pending = activeOutput.textContent;
-      retired.unmount();
+      unmount();
       const replacement = mountActionPanel({ target: retiredHost, action: () => {} });
       const replacementRenders = replacement.state.renders;
 
       retiredGate.resolve("Late result");
-      activeGate.resolve("Ready");
-      await waitForOutput(activeOutput, "Ready");
+      await new Promise((resolve) => setTimeout(resolve, 85));
       return { pending, activeStarts, retiredStarts,
         replacementUntouched: replacement.state.renders === replacementRenders && retiredHost.querySelector("output").textContent === "Idle" };
     },
@@ -1849,6 +1960,16 @@ test("Axiu mount input: rejects invalid views without taking over the target", a
       const original = document.createElement("p");
       original.textContent = "Existing";
       host.append(original);
+      let invalidTargetRenders = 0;
+      const unavailable = [["missing selector", "#missing"], ["text node", original.firstChild], ["plain object", { nodeType: 1 }]]
+        .map(([label, target]) => {
+          try {
+            mount(target, () => { invalidTargetRenders++; return null; });
+            return [label, false];
+          } catch (error) {
+            return [label, error instanceof TypeError];
+          }
+        });
       const invalid = [["DOM node", document.createElement("span")], ["plain object", { title: "Not a view" }]];
       const refused = invalid.map(([label, input]) => {
         let rejected = false;
@@ -1859,46 +1980,65 @@ test("Axiu mount input: rejects invalid views without taking over the target", a
         }
         return [label, rejected, host.firstElementChild === original && host.childElementCount === 1 && original.textContent === "Existing"];
       });
-      const app = mount(host, () => element("p", { children: "Valid" }));
-      let duplicate = false;
-      try {
-        mount("#host", () => element("output", { children: "Second" }));
-      } catch (error) {
-        duplicate = error instanceof TypeError;
-      }
-      const unavailable = ["#missing", original.firstChild, { nodeType: 1 }].map(target => {
-        try {
-          mount(target, () => null);
-          return false;
-        } catch (error) {
-          return error instanceof TypeError;
-        }
-      });
-      return { refused, duplicate, unavailable, retainedApp: host.textContent.includes("Valid") && !host.querySelector("output") };
+      mount(host, () => element("p", { children: "Valid" }));
+      return { refused, unavailable, invalidTargetRenders, validMount: host.firstElementChild === original && original.textContent === "Valid" };
     },
-    expected: { refused: [["DOM node", true, true], ["plain object", true, true]], duplicate: true, unavailable: [true, true, true], retainedApp: true },
+    expected: { refused: [["DOM node", true, true], ["plain object", true, true]],
+      unavailable: [["missing selector", true], ["text node", true], ["plain object", true]], invalidTargetRenders: 0, validMount: true },
+  });
+});
+
+test("Axiu active root: mounts directly on body by selector or element", async () => {
+  const markup = '<!doctype html><html lang="en"><title>Axiu body</title><body><output>Existing</output></body></html>';
+  await checkBoth({
+    variants: bundles.map(([variant, bundle]) => [variant, bundle, markup]),
+    scenario: async (moduleURL) => {
+      const { capabilityRuntime: { element, mount, update, unmount } } = await import(moduleURL);
+      const body = document.body;
+      const first = body.querySelector("output");
+      let value = "Mounted";
+      const entry = () => element("output", { children: value });
+      const fromSelector = mount("body", entry);
+      const adopted = first.parentNode === body && first.textContent === "Mounted";
+      value = "Updated";
+      update();
+      const updated = first.parentNode === body && first.textContent === "Updated";
+      const foreign = document.createElement("aside");
+      body.append(foreign);
+      unmount();
+      const released = !first.isConnected && foreign.parentNode === body && document.body === body;
+
+      // Remount from the same DOM element, after the page has removed its own node.
+      foreign.remove();
+      value = "Remounted";
+      const fromElement = mount(body, entry);
+      const remounted = body.querySelector(":scope > output");
+      return { adopted, updated, released, noHandle: fromSelector === void 0 && fromElement === void 0,
+        newOutput: remounted !== first && remounted?.textContent === "Remounted" };
+    },
+    expected: { adopted: true, updated: true, released: true, noHandle: true, newOutput: true },
   });
 });
 
 test("Axiu mount input: renders direct views and retains a component descriptor's props on update", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime: { element, mount }, mountInputFragment } = await import(moduleURL);
+      const { capabilityRuntime: { element, mount, unmount, update }, mountInputFragment } = await import(moduleURL);
       const host = document.querySelector("#host");
       const outputs = [];
       for (const view of [0, null, element("output", { children: "Native" }), mountInputFragment(), ["List ", 0]]) {
-        const app = mount("#host", view);
+        mount("#host", view);
         outputs.push(host.textContent);
-        app.unmount();
+        unmount();
       }
       let value = "Draft";
       const Entry = ({ label }) => element("output", { children: `${label}: ${value}` });
       const descriptor = element(Entry, { label: "Note" }, "note");
-      const app = mount(host, descriptor);
+      mount(host, descriptor);
       const output = host.querySelector("output");
       const initial = output?.textContent;
       value = "Published";
-      app.update();
+      update();
       return { outputs, initial, updated: output?.textContent, retained: output === host.querySelector("output") };
     },
     expected: { outputs: ["0", "", "Native", "Fragment 0", "List 0"], initial: "Note: Draft", updated: "Note: Published", retained: true },
@@ -1923,7 +2063,8 @@ test("Axiu adoption: reconciles existing DOM by position with new lifecycle and 
       let nativeClicks = 0;
       button.addEventListener("click", () => { nativeClicks++; });
       const initialProps = [];
-      const { app, state, ref, lifecycle } = mountAdoptionPanel({
+      const { update } = capabilityRuntime;
+      const { state, ref, lifecycle } = mountAdoptionPanel({
         target: host, hooks: capabilityRuntime,
         inspect: (_vnode, oldProps) => initialProps.push(oldProps === void 0),
       });
@@ -1939,7 +2080,7 @@ test("Axiu adoption: reconciles existing DOM by position with new lifecycle and 
       button.click();
       const click = [nativeClicks, state.clicks, section.querySelector("output")?.textContent];
       state.rows.reverse();
-      app.update();
+      update();
       const [first, second] = section.querySelectorAll("li");
       return { initial, click, moved: first === south && second === north, createdAgain: lifecycle.some(entry => entry.includes("create")) };
     },
@@ -1957,15 +2098,15 @@ test("Axiu adoption: dispatches client row callbacks with the current declaratio
   await checkBoth({
     variants: bundles.map(([variant, bundle]) => [variant, bundle, markup]),
     scenario: async (moduleURL) => {
-      const { mountAdoptRows } = await import(moduleURL);
+      const { capabilityRuntime: { update }, mountAdoptRows } = await import(moduleURL);
       const host = document.querySelector("#host");
       const [one, two] = host.querySelectorAll("button");
       const text = one.firstChild;
-      const { app, state } = mountAdoptRows(host);
+      const { state } = mountAdoptRows(host);
       one.click();
       const first = host.querySelector("output")?.textContent;
       state.rows = [state.rows[1], { id: 1, label: "Replaced" }];
-      app.update();
+      update();
       one.click();
       const [left, right] = host.querySelectorAll("button");
       return { first, final: host.querySelector("output")?.textContent, moved: left === two && right === one, text: one.firstChild === text && text.nodeValue === "Replaced" };
@@ -1991,12 +2132,12 @@ test("Axiu jsxDEV: renders the same fragment and retains keyed children in devel
   await checkBoth({
     variants,
     scenario: async (moduleURL) => {
-      const { mountList } = await import(moduleURL);
+      const { update, mountList } = await import(moduleURL);
       const host = document.querySelector("#host");
-      const { app, labels } = mountList(host);
+      const { labels } = mountList(host);
       const [one, two] = host.querySelectorAll("p");
       labels.reverse();
-      app.update();
+      update();
       const [first, second] = host.querySelectorAll("p");
       return { content: host.textContent, retained: first === two && second === one, keyHidden: !first.hasAttribute("key") };
     },
@@ -2004,51 +2145,51 @@ test("Axiu jsxDEV: renders the same fragment and retains keyed children in devel
   });
 });
 
-test("Axiu engine state: limits implicit access to synchronous callbacks and retires explicit handles", async () => {
+test("Axiu engine state: reports lifecycle phases without a mount handle", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountActionPanel, capabilityRuntime: { directive, element, getAppState, mount, onCreate } } = await import(moduleURL);
+      const { capabilityRuntime: { directive, element, getAppState, mount, onCreate, onRemove, unmount } } = await import(moduleURL);
       const host = document.querySelector("#host");
-      const sibling = document.createElement("div");
-      host.after(sibling);
-      const idle = getAppState() === null;
-      const observations = [];
-      const observe = () => { observations.push(getAppState()); };
+      const beforeMount = getAppState() === null;
+      const phases = [];
+      const observe = () => {
+        const state = getAppState();
+        phases.push([state?.phase, state?.event === null]);
+      };
       directive("contract-state", observe);
-      const during = [];
-      const second = mount(sibling, () => {
+      let eventView;
+      let afterAwait;
+      const isIdle = () => {
+        const state = getAppState();
+        return state?.phase === "idle" && state.event === null;
+      };
+      mount(host, () => {
         observe();
         onCreate(observe);
-        return element("output", { "ax-contract-state": true });
+        onRemove(observe);
+        return element("button", { "ax-contract-state": true, children: "Inspect state", onclick: async () => {
+          eventView = getAppState();
+          await Promise.resolve();
+          afterAwait = isIdle();
+        } });
       });
-      const initial = observations.splice(0);
-      const explicit = getAppState(second);
-      let eventView;
-      const first = mountActionPanel({ target: host, action: async () => {
-        eventView = getAppState();
-        during.push(eventView?.app === first.app, getAppState(first.app)?.event === event,
-          getAppState(second)?.phase === "idle");
-        second.update();
-        during.push(getAppState()?.event === event && observations.every(state => state?.app === second && state.event === null));
-        await Promise.resolve();
-        during.push(getAppState() === null, getAppState(first.app) != null);
-      } });
+      const initial = phases.splice(0);
+      const idle = isIdle();
+      const idleView = getAppState();
+      const readOnly = idleView !== null && !Reflect.set(idleView, "phase", "patch") && isIdle();
       const event = new MouseEvent("click", { bubbles: true });
       host.querySelector("button").dispatchEvent(event);
-      const afterDispatch = getAppState() === null;
+      const afterDispatch = isIdle();
       await Promise.resolve();
-      first.app.unmount();
-      const fresh = mountActionPanel({ target: host, action: () => {} });
-      return { idle, during, afterDispatch, retired: getAppState(first.app) === null,
-        live: getAppState(second) != null && getAppState(fresh.app) != null,
-        initial: initial.map(state => [state?.phase, state?.app === second, state?.event === null]),
+      phases.length = 0;
+      unmount();
+      return { beforeMount, initial, idle, readOnly, afterDispatch, afterAwait,
         eventSnapshot: eventView?.phase === "event" && eventView.event === event,
-        couldMutate: Reflect.set(explicit, "phase", "patch"),
-        explicitIdle: explicit?.phase === "idle" && explicit.app === second && explicit.event === null };
+        removing: phases, afterUnmount: getAppState() === null };
     },
-    expected: { idle: true, during: [true, true, true, true, true, true], afterDispatch: true, retired: true, live: true,
-      initial: [["render", true, true], ["patch", true, true], ["commit", true, true]],
-      eventSnapshot: true, couldMutate: false, explicitIdle: true },
+    expected: { beforeMount: true, initial: [["render", true], ["patch", true], ["commit", true]],
+      idle: true, readOnly: true, afterDispatch: true, afterAwait: true, eventSnapshot: true,
+      removing: [["unmount", true]], afterUnmount: true },
   });
 });
 
@@ -2085,7 +2226,7 @@ test("Axiu registries: protect built-ins and route custom registration through d
 test("Axiu reserved props: suppresses ordinary titles at creation and update in specialized rows", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { mountReservedTitles, capabilityRuntime: { setPropNameReserved, mount, element } } = await import(moduleURL);
+      const { mountReservedTitles, capabilityRuntime: { setPropNameReserved, mount, element, unmount, update } } = await import(moduleURL);
       setPropNameReserved("title");
       setPropNameReserved("ax-contract-reserved");
       const host = document.querySelector("#host");
@@ -2093,7 +2234,10 @@ test("Axiu reserved props: suppresses ordinary titles at creation and update in 
       host.after(sibling);
       mount(sibling, () => element("output", { "ax-contract-reserved": "Reserved", "ax-contract-ordinary": "Ordinary" }));
       const output = sibling.querySelector("output");
-      const { app, state } = mountReservedTitles(host);
+      const reservedMarker = output.hasAttribute("ax-contract-reserved");
+      const ordinaryMarker = output.getAttribute("ax-contract-ordinary");
+      unmount();
+      const { state } = mountReservedTitles(host);
       const row = host.querySelector('[data-row="2"]');
       const label = row.querySelector("span");
       const titles = () => [row.getAttribute("title"), label.getAttribute("title")];
@@ -2102,10 +2246,10 @@ test("Axiu reserved props: suppresses ordinary titles at creation and update in 
       state.rows[0].title = "Edited";
       state.rows.reverse();
       state.hint = "Updated hint";
-      app.update();
+      update();
       return { initial, after: titles(), retained: host.querySelector("li:last-child") === row && row.querySelector("span") === label,
         label: label.textContent, hint: label.dataset.hint,
-        reservedMarker: output.hasAttribute("ax-contract-reserved"), ordinaryMarker: output.getAttribute("ax-contract-ordinary") };
+        reservedMarker, ordinaryMarker };
     },
     expected: { initial: [null, null], after: [null, "Native title"], retained: true,
       label: "Edited", hint: "Updated hint", reservedMarker: false, ordinaryMarker: "Ordinary" },
@@ -2143,13 +2287,13 @@ test("Axiu setAttribute: blocks reserved names and non-function event values fro
 test("Axiu setAttribute: reconciles imperative attributes and handlers with subsequent declarative values", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime: { directive, setAttribute, element, mount } } = await import(moduleURL);
+      const { capabilityRuntime: { directive, setAttribute, element, mount, preventUpdate, unmount, update } } = await import(moduleURL);
       let first = true;
       let current;
       let delegated = 0;
       directive("contract-write-attribute", (_value, vnode) => { current = vnode; });
       const host = document.querySelector("#host");
-      const app = mount(host, () => element("button", first ? {
+      mount(host, () => element("button", first ? {
         "aria-label": "Declared", "ax-contract-write-attribute": true,
       } : { "ax-contract-write-attribute": true }));
       const button = host.querySelector("button");
@@ -2162,14 +2306,14 @@ test("Axiu setAttribute: reconciles imperative attributes and handlers with subs
       button.click();
       const restored = button.getAttribute("aria-label");
       first = false;
-      app.update();
+      update();
       button.click();
       const acrossPatches = { written, restored, delegated, removed: !button.hasAttribute("aria-label"), retained: host.querySelector("button") === button };
-      app.unmount();
+      unmount();
 
       const calls = [];
-      const declared = () => { handlers.preventUpdate(); calls.push("declared"); };
-      const imperative = () => { handlers.preventUpdate(); calls.push("imperative"); };
+      const declared = () => { preventUpdate(); calls.push("declared"); };
+      const imperative = () => { preventUpdate(); calls.push("imperative"); };
       let patch = false;
       directive("contract-write-handler", (handler, vnode) => {
         if (patch) {
@@ -2181,7 +2325,7 @@ test("Axiu setAttribute: reconciles imperative attributes and handlers with subs
           vnode.props.onclick = handler;
         }
       });
-      const handlers = mount(host, () => [[imperative, declared], [imperative, null], [null, declared]].map(
+      mount(host, () => [[imperative, declared], [imperative, null], [null, declared]].map(
         ([write, restore], index) => element("button", {
           "ax-contract-write-handler": write, "ax-contract-restore-handler": restore, onclick: restore, children: index,
         }),
@@ -2193,7 +2337,7 @@ test("Axiu setAttribute: reconciles imperative attributes and handlers with subs
       });
       const before = clickEach();
       patch = true;
-      handlers.update();
+      update();
       return { ...acrossPatches, samePatch: { before, after: clickEach() } };
     },
     expected: { written: ["Imperative", true, false, false], restored: "Declared", delegated: 1, removed: true, retained: true,
@@ -2224,17 +2368,17 @@ test("Axiu setAttribute: installs a handler before a directive stops declarative
 test("Axiu setAttribute: rejects non-owned and retired VNodes after remount", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime: { directive, setAttribute, element, mount } } = await import(moduleURL);
+      const { capabilityRuntime: { directive, setAttribute, element, mount, unmount } } = await import(moduleURL);
       const host = document.querySelector("#host");
       let current;
       directive("contract-owned", (_value, vnode) => { current = vnode; });
       const View = () => element("section", { "ax-contract-owned": true });
-      const app = mount(host, View);
+      mount(host, View);
       const retired = current;
       const old = retired.dom;
       setAttribute("data-label", "Before retire", retired);
       const wasWritable = old.getAttribute("data-label") === "Before retire";
-      app.unmount();
+      unmount();
       mount(host, View);
       const live = current.dom;
       for (const vnode of [{ ...current }, retired]) {
@@ -2254,15 +2398,15 @@ test("Axiu setAttribute: rejects non-owned and retired VNodes after remount", as
 test("Axiu setAttribute: rejects a superseded VNode even when its element survives", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime: { directive, setAttribute, element, mount } } = await import(moduleURL);
+      const { capabilityRuntime: { directive, setAttribute, element, mount, update } } = await import(moduleURL);
       let exposed = true;
       let stale;
       directive("contract-superseded", (_value, vnode) => { stale = vnode; });
       const host = document.querySelector("#host");
-      const app = mount(host, () => element("section", exposed ? { "ax-contract-superseded": true } : {}));
+      mount(host, () => element("section", exposed ? { "ax-contract-superseded": true } : {}));
       const before = stale.dom;
       exposed = false;
-      app.update();
+      update();
       let rejected = false;
       try {
         setAttribute("data-lifetime", "Obsolete", stale);
@@ -2278,7 +2422,7 @@ test("Axiu setAttribute: rejects a superseded VNode even when its element surviv
 test("Axiu updateVnode: rejects non-owned and retired VNodes after remount", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime: { directive, updateVnode, element, mount } } = await import(moduleURL);
+      const { capabilityRuntime: { directive, updateVnode, element, mount, unmount, update } } = await import(moduleURL);
       const host = document.querySelector("#host");
       let current;
       let label = "Initial";
@@ -2286,15 +2430,15 @@ test("Axiu updateVnode: rejects non-owned and retired VNodes after remount", asy
       const Child = () => { childRenders++; return element("output", { children: label }); };
       directive("contract-local-owned", (_value, vnode) => { current = vnode; });
       const View = () => element("section", { "ax-contract-local-owned": true, children: element(Child, {}) }, "target");
-      const app = mount(host, View);
+      mount(host, View);
       const retired = current;
       const old = retired.dom;
-      app.unmount();
+      unmount();
       const retiredText = old.textContent;
-      const next = mount(host, View);
+      mount(host, View);
       const live = current.dom;
       const superseded = current;
-      next.update();
+      update();
       label = "New value";
       const before = childRenders;
       for (const vnode of [{ ...current }, retired, superseded]) {
@@ -2315,7 +2459,7 @@ test("Axiu updateVnode: rejects non-owned and retired VNodes after remount", asy
 test("Axiu updateVnode: does not reenter an active patch requested from a directive", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime: { directive, updateVnode, element, mount } } = await import(moduleURL);
+      const { capabilityRuntime: { directive, updateVnode, element, mount, update } } = await import(moduleURL);
       const host = document.querySelector("#host");
       let current;
       let label = "Initial";
@@ -2337,7 +2481,7 @@ test("Axiu updateVnode: does not reenter an active patch requested from a direct
         }
       });
       const Child = () => { childRenders++; return element("output", { children: label }); };
-      const app = mount(host, () => {
+      mount(host, () => {
         renders++;
         const target = element("section", { "ax-contract-local-target": true, children: element(Child, {}) }, "target");
         const request = element("aside", { "ax-contract-local-request": true }, "request");
@@ -2346,11 +2490,11 @@ test("Axiu updateVnode: does not reenter an active patch requested from a direct
       const target = host.querySelector("section");
       label = "Outer";
       armed = true;
-      app.update();
+      update();
       const result = { visibleInsideDirective, renders, retained: host.querySelector("section") === target, text: target.textContent };
       stale = true;
       const before = childRenders;
-      app.update();
+      update();
       return { ...result, staleIgnored: childRenders - before === 1 };
     },
     expected: { visibleInsideDirective: ["Outer", "Outer"], renders: 2, retained: true, text: "Local", staleIgnored: true },
@@ -2360,7 +2504,7 @@ test("Axiu updateVnode: does not reenter an active patch requested from a direct
 test("Axiu updateVnode: applies a fresh deferred request after an explicit root pass", async () => {
   await checkBoth({
     scenario: async (moduleURL) => {
-      const { capabilityRuntime: { directive, updateVnode, element, mount } } = await import(moduleURL);
+      const { capabilityRuntime: { directive, updateVnode, element, mount, update } } = await import(moduleURL);
       let target;
       let requested;
       let label = "Initial";
@@ -2378,11 +2522,11 @@ test("Axiu updateVnode: applies a fresh deferred request after an explicit root 
         "ax-update": () => {
           if (label === "First local") {
             label = "During root";
-            app.update();
+            update();
           }
         },
       });
-      const app = mount("#host", () => {
+      mount("#host", () => {
         renders++;
         return [element("section", { "ax-contract-local-turn-target": true, children: element(Child, {}) }),
           element("aside", { "ax-contract-local-turn-request": true })];

@@ -73,7 +73,6 @@ type Instance = HookOwner & {
   region?: Region;
 };
 
-const mounted = new WeakSet<Element>();
 const newScope = (): Scope => ({ order: [], keys: new Map() });
 const internalProps = new Set(["children", "key", "ax-for", "ax-keep"]);
 const lifecycleProps = new Set(["ax-create", "ax-update", "ax-cleanup", "ax-remove"]);
@@ -341,17 +340,22 @@ function compiledRepeat({ view, collection, render }: { view: JSX.Element; colle
 let activeDispatch: Events | null = null;
 let skipAutomaticUpdate = false;
 type AppPhase = "idle" | "render" | "patch" | "commit" | "event" | "unmount";
-type EngineState = { app: Mount; phase: AppPhase; event: Event | null };
-export type AppState = Readonly<EngineState>;
-const engineStates = new WeakMap<Mount, EngineState>();
-let activeEngine: EngineState | null = null;
+export type AppState = Readonly<{ phase: AppPhase; event: Event | null }>;
+type EngineState = { -readonly [K in keyof AppState]: AppState[K] };
+type Root = EngineState & {
+  update: () => void;
+  unmount: () => void;
+  scheduleUpdate: (timeout?: number) => void;
+};
+let activeRoot: Root | null = null;
+let initializingRoot = false;
 type VNodeOwner = Lifecycle & { instance: Instance; events: Events; applied: Props; writes?: Set<string> };
 const vnodeOwners = new WeakMap<VNode, VNodeOwner>();
 const localRepeats = new WeakMap<VNode, JSX.Element>();
 
-export function getAppState(app?: Mount): AppState | null {
-  const state = app === void 0 ? activeEngine : engineStates.get(app);
-  return state ? Object.freeze({ app: state.app, phase: state.phase, event: state.event }) : null;
+export function getAppState(): AppState | null {
+  const root = activeRoot;
+  return root ? Object.freeze({ phase: root.phase, event: root.event }) : null;
 }
 
 function callbackPromise(value: object): Promise<unknown> | null {
@@ -449,11 +453,9 @@ class Events {
       let settlements: Promise<unknown>[] | null = null;
       const parent = activeDispatch;
       const parentSkipped = skipAutomaticUpdate;
-      const outerEngine = activeEngine;
       const { phase, event: outerEvent } = this.state;
       activeDispatch = this;
       skipAutomaticUpdate = false;
-      activeEngine = this.state;
       this.state.phase = "event";
       this.state.event = event;
       try {
@@ -461,7 +463,7 @@ class Events {
           if (item === this.target) {
             break;
           }
-          // app.update() inside a callback can replace the entire listener bucket.
+          // An explicit update inside a callback can replace the entire listener bucket.
           const bucket = this.listeners.get(type);
           const node = item as Element;
           const entry = bucket?.handlers.get(node);
@@ -487,7 +489,6 @@ class Events {
         skipAutomaticUpdate = parentSkipped;
         this.state.phase = phase;
         this.state.event = outerEvent;
-        activeEngine = outerEngine;
         if (settlements) {
           for (const promise of settlements) {
             void promise.then(
@@ -579,8 +580,7 @@ export function setAttribute(name: string, value: unknown, vnode: VNode): void {
   const owner = vnodeOwners.get(vnode);
   const state = owner?.events.state;
   if (!owner || owner.instance.first !== vnode.dom ||
-      !state || engineStates.get(state.app) !== state || state.phase === "unmount" ||
-      (activeEngine && activeEngine !== state)) {
+      !state || activeRoot !== state || state.phase === "unmount") {
     throw new TypeError("Axiu needs a live VNode from the current mount");
   }
   if (typeof name !== "string" || !name || /[\s\0"'<>/=]/u.test(name)) {
@@ -615,8 +615,7 @@ export function setAttribute(name: string, value: unknown, vnode: VNode): void {
 export function updateVnode(vnode: VNode): void {
   const owner = vnodeOwners.get(vnode);
   const state = owner?.events.state;
-  if (!owner || owner.instance.first !== vnode.dom || !state || engineStates.get(state.app) !== state ||
-      state.phase === "unmount" || (activeEngine && activeEngine !== state)) {
+  if (!owner || owner.instance.first !== vnode.dom || !state || activeRoot !== state || state.phase === "unmount") {
     throw new TypeError("Axiu needs a live VNode from the current mount");
   }
   owner.events.requestLocal(vnode);
@@ -741,7 +740,7 @@ function renderComponent({ owner, component, props, fresh }: {
   }
   const outer = renderingComponent;
   const outerFresh = creatingComponent;
-  const engine = activeEngine;
+  const engine = activeRoot;
   const outerPhase = engine?.phase;
   renderingComponent = owner;
   creatingComponent = fresh;
@@ -1769,37 +1768,64 @@ function detachRootNodes(instance: Instance) {
   instance.first.remove();
 }
 
-export type Mount = {
-  update(): void;
-  unmount(): void;
-  preventUpdate(): void;
-  debouncedUpdate(timeout?: number): void;
-};
+export function update(): void {
+  activeRoot?.update();
+}
 
-export function mount(destination: Element | string, entry: Component | View): Mount {
+export function unmount(): void {
+  activeRoot?.unmount();
+}
+
+export function preventUpdate(): void {
+  if (activeDispatch && activeDispatch.state === activeRoot) {
+    skipAutomaticUpdate = true;
+  }
+}
+
+export function debouncedUpdate(timeout = 42): void {
+  const root = activeRoot;
+  if (!root || root.phase === "unmount") {
+    return;
+  }
+  if (!Number.isFinite(timeout) || timeout < 0 || timeout > 2_147_483_647) {
+    throw new RangeError("Axiu needs a valid debounce timeout in milliseconds");
+  }
+  preventUpdate();
+  root.scheduleUpdate(timeout);
+}
+
+export function mount(destination: string | Element, entry: Component | View): void {
+  if (activeRoot || initializingRoot) {
+    throw new TypeError("Axiu already has an active root");
+  }
+  // Selector resolution, descriptor getters and DOM adoption can run user code.
+  initializingRoot = true;
+  try {
+    initializeRoot(destination, entry);
+  } finally {
+    initializingRoot = false;
+  }
+}
+
+function initializeRoot(destination: string | Element, entry: Component | View): void {
   const target = typeof destination === "string" ? document.querySelector(destination) : destination;
   // The native getter recognizes Elements from other documents without trusting a nodeType property.
   if (target == null || (typeof destination !== "string" &&
-    Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")!.get!.call(target) !== 1) || mounted.has(target)) {
-    throw new TypeError("Axiu needs an unused element as mount target");
+    Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")!.get!.call(target) !== 1)) {
+    throw new TypeError("Axiu needs an element as mount target");
   }
-  let root: { type: Component; props: Props | null; key?: Key };
+  let component: Component;
   if (typeof entry === "function") {
-    root = { type: entry, props: null };
+    component = entry;
   } else if (entry !== null && typeof entry === "object" && "type" in entry && typeof entry.type === "function") {
     if (!("props" in entry) || entry.props === null || typeof entry.props !== "object" || Array.isArray(entry.props)) {
       throw new TypeError("Axiu needs valid component props");
     }
-    root = entry as JSX.Element & { type: Component };
+    const render = entry.type;
+    component = () => render(entry.props);
   } else {
-    root = { type: () => entry, props: null };
+    component = () => entry;
   }
-  const render = root.type;
-  const component = root.props === null ? render : () => render(root.props!);
-  return mountComponent({ target, component });
-}
-
-function mountComponent({ target, component }: { target: Element; component: Component }): Mount {
   const scope: Scope & HookOwner = newScope();
   if (target.firstChild) {
     scope.hydration = hydrateDomToVnode(target);
@@ -1810,9 +1836,6 @@ function mountComponent({ target, component }: { target: Element; component: Com
   let pending = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const finishUnmount = () => {
-    const outerEngine = activeEngine;
-    const outerPhase = state.phase;
-    activeEngine = state;
     state.phase = "unmount";
     let removals: (() => void)[] | null = null;
     try {
@@ -1838,10 +1861,7 @@ function mountComponent({ target, component }: { target: Element; component: Com
         }
       }
     } finally {
-      mounted.delete(target);
-      engineStates.delete(app);
-      state.phase = outerPhase;
-      activeEngine = outerEngine;
+      activeRoot = null;
     }
   };
   const unmount = () => {
@@ -1893,9 +1913,7 @@ function mountComponent({ target, component }: { target: Element; component: Com
       return;
     }
     rendering = true;
-    const outerEngine = activeEngine;
     const outerPhase = state.phase;
-    activeEngine = state;
     try {
       do {
         pending = false;
@@ -1928,7 +1946,6 @@ function mountComponent({ target, component }: { target: Element; component: Com
       }
       rendering = false;
       state.phase = outerPhase;
-      activeEngine = outerEngine;
       // Finish after reconciliation publishes the scope and the active commit stores its disposer.
       if (!active) {
         finishUnmount();
@@ -1943,9 +1960,7 @@ function mountComponent({ target, component }: { target: Element; component: Com
     if (rendering) {
       return;
     }
-    const outerEngine = activeEngine;
     const outerPhase = state.phase;
-    activeEngine = state;
     rendering = true;
     let completed = false;
     try {
@@ -1959,7 +1974,6 @@ function mountComponent({ target, component }: { target: Element; component: Com
       }
       rendering = false;
       state.phase = outerPhase;
-      activeEngine = outerEngine;
       if (!active) {
         finishUnmount();
       }
@@ -1980,39 +1994,17 @@ function mountComponent({ target, component }: { target: Element; component: Com
       update();
     }, timeout);
   };
-  const app: Mount = {
-    update,
-    unmount,
-    preventUpdate() {
-      if (activeDispatch === events) {
-        skipAutomaticUpdate = true;
-      }
-    },
-    debouncedUpdate(timeout = 42) {
-      if (!active) {
-        return;
-      }
-      if (!Number.isFinite(timeout) || timeout < 0 || timeout > 2_147_483_647) {
-        throw new RangeError("Axiu needs a valid debounce timeout in milliseconds");
-      }
-      if (activeDispatch === events) {
-        skipAutomaticUpdate = true;
-      }
-      scheduleUpdate(timeout);
-    },
-  };
-  const state: EngineState = { app, phase: "idle", event: null };
+  const state: Root = { update, unmount, scheduleUpdate, phase: "idle", event: null };
   const events = new Events({ target, update, scheduleUpdate, state, requestLocal });
-  mounted.add(target);
-  engineStates.set(app, state);
+  activeRoot = state;
   try {
     update();
   } catch (error) {
     active = false;
     events.dispose();
-    mounted.delete(target);
-    engineStates.delete(app);
+    if (activeRoot === state) {
+      activeRoot = null;
+    }
     throw error;
   }
-  return app;
 }

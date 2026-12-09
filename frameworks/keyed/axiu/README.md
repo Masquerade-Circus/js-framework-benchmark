@@ -4,11 +4,11 @@ Axiu es un framework JSX/TSX **keyed** de uso general. Su núcleo actual se ejec
 
 **Estado actual:** el runtime monta vistas TSX, reconcilia por clave y delega los eventos al destino de `mount`. El build genera `dist/main.js`. Las comprobaciones de identidad y CSP que se citan abajo corresponden a un build anterior. El [estado y rendimiento](ESTADO-Y-RENDIMIENTO.md) reúne las mediciones frente a VanillaJS e Inferno, el diagnóstico y los pasos siguientes. La ejecución completa de `rebuild-ci` y la meta de superar a Inferno siguen abiertas.
 
-La [vista acordada para el benchmark](COMPILACION-Y-VISTA.md#vista-del-benchmark) lee el Store directamente. El framework actualiza la vista al terminar el despacho síncrono de un evento delegado. Para cambios que ocurren fuera de ese despacho, la aplicación llama a `app.update()` sin argumentos.
+La [vista acordada para el benchmark](COMPILACION-Y-VISTA.md#vista-del-benchmark) lee el Store directamente. Axiu mantiene una sola raíz activa. `mount("body", App)` y `mount(document.body, App)` montan sobre el mismo destino y devuelven `void`. Axiu actualiza la vista al terminar el despacho síncrono de un evento delegado. Para cambios externos, la aplicación importa `update` y llama `update()`. Para cambiar de raíz, llama primero `unmount()`.
 
 El [build de producción](COMPILACION-Y-VISTA.md#herramientas-de-compilacion) usa esbuild con `oxc-parser` para analizar el TSX antes de transpilarlo. `Bun.build` y `Bun.Transpiler` son opciones si más adelante se necesita otro entorno de build. El flujo vigente usa npm y no requiere Bun.
 
-El [inventario de alcance y API](CAPACIDADES.md#alcance-y-api) reúne los métodos de montaje y actualización, las herramientas de JSX y las capacidades previstas del motor.
+El [inventario de alcance y API](CAPACIDADES.md#alcance-y-api) reúne las funciones de montaje y actualización, las herramientas de JSX y las capacidades previstas del motor.
 
 ## Objetivo y criterio de entrega
 

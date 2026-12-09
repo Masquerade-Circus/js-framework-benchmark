@@ -16,7 +16,7 @@ La ruta más corta es montar y reconciliar una vista con clave usando registros 
 
 - **#6.** El runtime conserva un orden y un `Map` por ámbito. Compara el tipo antes de retener una instancia. Para un reordenamiento real calcula una subsecuencia creciente de posiciones retenidas, con lo que evita mover los nodos de esa subsecuencia. Elimina los registros de evento de los nodos retirados.
 - **Bloques compilados.** El compilador emite el montaje y los escritores de bloques nativos compatibles dentro de `ax-for`. El runtime recoge los valores de cada fila y compara los enlaces antes de escribir. Los demás casos pasan por el respaldo JSX.
-- **Rutas retiradas.** La selección certificada, el índice inverso de sus consumidores y el registro de escrituras sobre colecciones privadas dejaron de formar parte del compilador y del runtime. `app.update()` conserva la reconciliación sin avisos manuales.
+- **Rutas retiradas.** La selección certificada, el índice inverso de sus consumidores y el registro de escrituras sobre colecciones privadas dejaron de formar parte del compilador y del runtime. El export nombrado `update()` conserva la reconciliación sin avisos manuales.
 
 Los tests de Chrome comparan ambos bundles, incluida una vista con dos listas que leen la misma selección. La prueba con `MutationObserver` comprueba qué nodos del DOM cambian. El [perfil histórico](README.md#perfil-histórico-de-la-selección-certificada) documenta el contraste de visitas que existía antes de retirar el atajo.
 

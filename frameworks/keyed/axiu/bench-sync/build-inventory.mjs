@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,7 +20,9 @@ const floor = [1210, 19, 777, 44, 1500, 56, 132, 83, 105, 113, 164]
   .map(i => `devices[${i}].status += "!";`).join('\n');
 mkdirSync(output);
 const entry = resolve(output, 'inventory.tsx');
-writeFileSync(entry, `import { mount } from ${JSON.stringify(join(source, runtime))};
+const runtimePath = join(source, runtime);
+const namedUpdate = current && /^export function update\(/m.test(readFileSync(runtimePath, 'utf8'));
+writeFileSync(entry, `import { mount${namedUpdate ? ', update' : ''} } from ${JSON.stringify(runtimePath)};
 type Device = { code: string; status: string };
 const devices: Device[] = [${data}];
 const external = [{code: 'Other', status: 'Available'}];
@@ -45,8 +47,8 @@ function Inventory() {
     </aside>
   </main>;
 }
-const app = mount('#root', Inventory);
-Object.assign(window, { app, receiveBackroomFeed, updatePartner: () => updatePartnerFeed(external) });
+${namedUpdate ? "mount('#root', Inventory);" : "const app = mount('#root', Inventory); const update = () => app.update();"}
+Object.assign(window, { update, receiveBackroomFeed, updatePartner: () => updatePartnerFeed(external) });
 `, { flag: 'wx' });
 await build({ absWorkingDir: source, entryPoints: [entry], outfile: resolve(output, 'inventory.js'),
   tsconfig: join(source, 'tsconfig.json'), format: 'esm', bundle: true, minify: true, plugins: [plugin] });

@@ -1,4 +1,5 @@
 import { mount } from "../src/axiu";
+export { update } from "../src/axiu";
 
 function Row({ label }: { label: string }) {
   return <p>{label}</p>;
@@ -6,8 +7,8 @@ function Row({ label }: { label: string }) {
 
 export function mountList(target: Element) {
   const labels = ["One", "Two"];
-  const app = mount(target, () => <><output>{0}</output>{labels.map(label => <Row key={label} label={label} />)}</>);
-  return { app, labels };
+  mount(target, () => <><output>{0}</output>{labels.map(label => <Row key={label} label={label} />)}</>);
+  return { labels };
 }
 
 function checkIntrinsicProps() {

@@ -78,12 +78,12 @@ function App() {
   )
 }
 
-const app = mount("body", App)
+mount("body", App)
 ```
 
 La declaración conserva los IDs de los seis botones, las cuatro celdas de la fila, las clases y los iconos de la [referencia VanillaJS](../vanillajs/src/Main.js#L7-L9). El JSX genera `#main`. El [HTML de entrada](index.html) carga `/css/currentStyle.css` y `./dist/main.js`, sin duplicar los controles o la tabla.
 
-Axiu [delega los eventos al destino del montaje](CAPACIDADES.md#eventos-delegados), que aquí es `body`. La vista declara los callbacks en JSX. Al terminar el despacho síncrono, el motor actualiza el montaje en el mismo turno. `mount("body", App)` devuelve ese montaje, y `app.update()` revisa los cambios externos sin argumentos. La vista no entrega avisos de cambios ni se suscribe a cada fila.
+Axiu [delega los eventos al destino del montaje](CAPACIDADES.md#eventos-delegados), que aquí es `body`. La vista declara los callbacks en JSX. Al terminar el despacho síncrono, el motor actualiza la raíz en el mismo turno. `mount("body", App)` no devuelve un handle. El export nombrado `update()` revisa los cambios externos sin argumentos. La vista no entrega avisos de cambios ni se suscribe a cada fila.
 
 El evento indica **cuándo revisar**, pero no identifica qué cambió. Con información fiable, el motor puede [localizar los consumidores por región](VIABILIDAD-DEL-MOTOR.md#dependencias-por-regiones). Sin ella, debe reconciliar por clave y comparar contra los últimos valores aplicados en el menor ámbito cuya cobertura pueda garantizar. Una escritura en `row.label` o un intercambio dentro del array puede dejar `store.data` con la misma referencia. Que el motor tenga que recorrer una región no obliga a reescribir las filas cuyo resultado permanece igual.
 
