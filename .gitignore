@@ -94,3 +94,11 @@ build.zip
 
 #haskell
 dist-newstyle/
+
+.tmp
+tmp
+AGENTS.md
+backups
+.playwright-mcp
+webdriver-ts
+webdriver-ts-results

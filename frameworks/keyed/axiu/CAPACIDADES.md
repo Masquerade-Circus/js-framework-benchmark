@@ -249,6 +249,91 @@ const engineState = getAppState()
 
 Referencias: [runtime de Valyrian.js 9.3.3](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/index.ts), [contrato del núcleo](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/docs/3.1-runtime-core.md) y [renderizador de Node](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/node/index.ts).
 
+<a id="modulos-independientes-del-framework"></a>
+
+## Módulos independientes del framework
+
+Una pieza puede ser un módulo independiente si cumple su función sin montar componentes, operar sobre VNodes ni llamar al ciclo de vida del motor. Puede depender de Node, del navegador o de otros módulos independientes. Los núcleos de Valyrian.js y Axiu quedan fuera del inventario.
+
+La clasificación se refiere a la responsabilidad de cada pieza, no a sus imports actuales ni a su estado de implementación en Axiu. Por ejemplo, `network` y `sw` importan `isNodeJs` en Valyrian.js, aunque detectar el entorno no requiere el motor de vistas.
+
+| Módulo | Independiente del framework | Ligado al framework |
+| --- | --- | --- |
+| `request` | Cliente HTTP: resolución de URL, opciones, serialización, `fetch`, respuestas y plugins. | Ninguna parte del cliente HTTP. |
+| `context` | Guardar y recuperar valores por ámbito, incluido el de una solicitud en Node. | Los valores propios del motor que se guarden en ese ámbito. |
+| `tasks` | Todo: tareas, estrategias de concurrencia, cancelación y notificaciones. | Sin dependencia del motor. |
+| `query` | Todo: caché, deduplicación, invalidación, persistencia y mutaciones. | Sin dependencia del motor. |
+| `network` | Todo: conectividad, eventos y nivel de señal. | Sin dependencia del motor. |
+| `offline` | Todo: cola de operaciones, persistencia y reintentos. | Sin dependencia del motor. |
+| `native-store` | Todo: persistencia sobre `Storage`, registro de instancias y sincronización entre pestañas. | Sin dependencia del motor. |
+| `sw` | Todo: registro, actualización y activación del service worker. | Sin dependencia del motor. |
+| `redux-devtools` | El conector con la extensión y los adaptadores para FluxStore y Pulses. Los adaptadores usan los contratos de esos stores. | Sin dependencia directa del motor. |
+| `utils` | Todo: acceso por ruta, copia, comparación, congelado y validación. | Sin dependencia del motor. |
+| `router` | Tabla de rutas, coincidencia de patrones, parámetros y ejecución de middleware. | Interpretar el resultado como vista, montarla, enlazar la navegación a la vista y coordinar el SSR hasta devolver el HTML con los datos. |
+| `flux-store` | Estado, mutaciones, acciones, getters, submódulos y eventos. | La llamada a `debouncedUpdate()`. |
+| `pulses` | Señales, efectos y operaciones sobre el estado. | Suscripción a VNodes, parche y limpieza al desmontar. |
+| `forms` | Valores, validación, limpieza, formateo y envío. | Directivas, enlace con los controles y suscripción de la vista al estado. |
+| `money` | Cálculo, lectura y formateo de importes. | La directiva `v-money` y su enlace al campo. |
+| `translate` | Diccionarios, selección de idioma, búsqueda e interpolación. | La directiva `v-t` y la actualización de la vista. |
+| `suspense` | Sin una pieza independiente en el módulo actual. | El componente completo: vista de carga, vista de error y actualización del VNode anfitrión. |
+| `jsx-runtime`, `jsx-dev-runtime` | Sin una pieza independiente en estas entradas. | Las fábricas y los tipos JSX que producen los descriptores de cada motor. |
+
+### Entrada de Node y sus helpers
+
+| Archivo en `lib/node` | Independiente del framework | Ligado al framework |
+| --- | --- | --- |
+| `index.ts` | Las utilidades que reexporta, según las filas siguientes. | La fachada de Valyrian.js que instala globales al importar y `render()`, que usa `mount()` y `unmount()`. |
+| `runtime.ts` | `NodeRuntime`: `run()`, aislamiento con `AsyncLocalStorage` y simulación de navegador con `runBrowser()`. | Sin dependencia del motor. Cada framework integra ese entorno en su propia entrada. |
+| `utils/tree-adapter.ts` | El DOM ligero: nodos, documentos, fragmentos, atributos, selectores, estilos, eventos, formularios, parseo con `htmlToDom` y serialización con `domToHtml`. | `domToHyperscript` y `htmlToHyperscript` generan código con llamadas a `v(...)`. Ese formato de salida pertenece a la integración, no al DOM. |
+| `utils/server-storage.ts` | `ServerStorage`: almacenamiento en memoria asociado al contexto de Node. | Sin dependencia del motor. |
+| `utils/inline.ts` | Lectura y empaquetado de recursos, mapas de origen, procesamiento de CSS y `inline.uncss`. | La configuración de JSX y el pase de compilación de Valyrian.js. |
+| `utils/normalize-jsx-children.ts` | Sin una pieza independiente en el pase actual. | El pase reconoce el runtime JSX de Valyrian.js y genera su `Vnode`. |
+| `utils/icons.ts` | Generación de íconos, manifiestos y enlaces HTML. | Generación de `Links` como componente de Valyrian.js. |
+| `utils/sw.ts`, `utils/node.sw.js` | El generador y la plantilla del service worker: caché, instalación, activación y respaldo sin conexión. | Sin dependencia del motor. |
+
+El DOM ligero del `tree-adapter`, `NodeRuntime` y `ServerStorage` son independientes del renderizador. `request` también es independiente del router. En la integración SSR descrita aquí, el router coordina la página y entrega el HTML final con sus datos, mientras el motor aplica los cambios al árbol.
+
+Fuentes de Valyrian.js en `4b104349`: [entradas del build](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/source.js), [árbol de Node](https://api.github.com/repos/Masquerade-Circus/valyrian.js/git/trees/fe29f4d33df60e064037800730106ecc78eb002c?recursive=1), [`tree-adapter`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/node/utils/tree-adapter.ts), [`NodeRuntime`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/node/runtime.ts), [`request`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/request/index.ts) y [`router`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/router/index.ts).
+
+<a id="separacion-y-publicacion-de-modulos"></a>
+
+### Separación y publicación de módulos
+
+La estrategia propuesta es mantener un solo repositorio de Valyrian.js con workspaces y dar a cada módulo independiente su propio paquete npm y su propia versión. Así se pueden publicar varios paquetes en un lote o actualizar uno por separado. Un repositorio por módulo solo aporta valor cuando cambian los permisos, los responsables o el ciclo de mantenimiento.
+
+El scope de npm es opcional. Para publicar sin scope, consulta la [comparativa de nombres y bibliotecas alternativas](MODULOS-VALYRIAN-NOMBRES.md).
+
+#### Separación y publicación por lote
+
+1. **Extraer la lógica independiente.** Crear un workspace por paquete, por ejemplo, `packages/tasks`, con su propio `package.json`. Automatizar la parte repetible: carpetas, manifiestos y configuración de compilación. En módulos como `router`, `pulses` y `forms`, mover solo la lógica independiente según el inventario y dejar la integración con el motor en Valyrian.js.
+2. **Conservar las rutas de importación vigentes.** Mantener entradas como `valyrian.js/tasks` y hacer que reexporten el paquete nuevo, sin duplicar la implementación. Cada paquete declara las dependencias que necesita para funcionar fuera del repositorio.
+3. **Verificar los paquetes antes de publicar el primero.** Compilar, ejecutar las pruebas y generar los `.tgz` con `npm pack`. Instalarlos en un proyecto limpio fuera del workspace. Si varios paquetes nuevos dependen entre sí, instalar juntos sus tarballs para comprobar los exports, los tipos y las dependencias sin los enlaces locales del monorepo.
+4. **Publicar en orden de dependencias.** Usar una lista explícita de tarballs revisados. Publicar primero las dependencias y al final la versión de `valyrian.js` que las reexporta. La etiqueta `next` permite verificar la instalación desde npm sin cambiar `latest`. La publicación por lote no es atómica. Si falla, comprobar qué versiones llegaron al registro y reanudar con las que falten. npm no permite volver a publicar la misma combinación de nombre y versión.
+
+#### Pasos mínimos para un solo módulo
+
+`tasks` es el piloto recomendado: su implementación no importa el motor. El mismo flujo sirve para publicar un paquete desde el workspace o desde su propio repositorio.
+
+1. **Separar.** Mover la implementación y sus pruebas. Declarar las dependencias reales del paquete y conservar la reexportación en Valyrian.js cuando corresponda.
+2. **Preparar.** Definir `name`, `version`, `exports`, tipos, licencia y `files` en `package.json`. Generar JavaScript y declaraciones TypeScript. Mantener ESM y CommonJS donde las entradas vigentes los ofrezcan.
+3. **Empaquetar y probar.** Revisar el contenido con `npm pack --dry-run`, generar el tarball con `npm pack` e instalarlo fuera del repositorio. Importar la API pública y probar una operación real, como ejecutar una tarea y comprobar su resultado.
+4. **Publicar y comprobar.** Publicar el mismo tarball que se probó bajo un scope autorizado. Instalar desde npm la versión exacta y comprobarla antes de mover `latest`.
+
+Ejemplo de publicación para un paquete público, con nombre y versión ilustrativos:
+
+```sh
+npm publish ./tu-scope-tasks-0.1.0.tgz --access public --tag next
+npm view @tu-scope/tasks@0.1.0 version
+```
+
+`npm view` confirma que la versión está en el registro. Después de probar su instalación desde npm, promoverla si será la versión recomendada:
+
+```sh
+npm dist-tag add @tu-scope/tasks@0.1.0 latest
+```
+
+Fuentes de npm: [workspaces](https://docs.npmjs.com/cli/v11/using-npm/workspaces), [`npm pack`](https://docs.npmjs.com/cli/v11/commands/npm-pack), [`npm publish`](https://docs.npmjs.com/cli/v11/commands/npm-publish) y [`npm dist-tag`](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag).
+
 <a id="optimizacion-interna-del-motor"></a>
 
 ## Optimización interna del motor
