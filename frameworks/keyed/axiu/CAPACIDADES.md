@@ -260,7 +260,7 @@ La clasificación se refiere a la responsabilidad de cada pieza, no a sus import
 | Módulo | Independiente del framework | Ligado al framework |
 | --- | --- | --- |
 | `request` | Cliente HTTP: resolución de URL, opciones, serialización, `fetch`, respuestas y plugins. | Ninguna parte del cliente HTTP. |
-| `context` | Guardar y recuperar valores por ámbito, incluido el de una solicitud en Node. | Los valores propios del motor que se guarden en ese ámbito. |
+| `context` | Guardar y recuperar valores por ámbito, incluido el de una solicitud en Node. Véase la [propuesta para compartir ámbitos entre paquetes](#contexto-compartido-entre-paquetes). | Los valores propios del motor que se guarden en ese ámbito. |
 | `tasks` | Todo: tareas, estrategias de concurrencia, cancelación y notificaciones. | Sin dependencia del motor. |
 | `query` | Todo: caché, deduplicación, invalidación, persistencia y mutaciones. | Sin dependencia del motor. |
 | `network` | Todo: conectividad, eventos y nivel de señal. | Sin dependencia del motor. |
@@ -270,10 +270,10 @@ La clasificación se refiere a la responsabilidad de cada pieza, no a sus import
 | `redux-devtools` | El conector con la extensión y los adaptadores para FluxStore y Pulses. Los adaptadores usan los contratos de esos stores. | Sin dependencia directa del motor. |
 | `utils` | Todo: acceso por ruta, copia, comparación, congelado y validación. | Sin dependencia del motor. |
 | `router` | Tabla de rutas, coincidencia de patrones, parámetros y ejecución de middleware. | Interpretar el resultado como vista, montarla, enlazar la navegación a la vista y coordinar el SSR hasta devolver el HTML con los datos. |
-| `flux-store` | Estado, mutaciones, acciones, getters, submódulos y eventos. | La llamada a `debouncedUpdate()`. |
-| `pulses` | Señales, efectos y operaciones sobre el estado. | Suscripción a VNodes, parche y limpieza al desmontar. |
-| `forms` | Valores, validación, limpieza, formateo y envío. | Directivas, enlace con los controles y suscripción de la vista al estado. |
-| `money` | Cálculo, lectura y formateo de importes. | La directiva `v-money` y su enlace al campo. |
+| `flux-store` | Estado, mutaciones, acciones, getters, submódulos y eventos. Su código servirá para mejorar el paquete público existente `dragonbinder`. | La llamada a `debouncedUpdate()`. |
+| `pulses` | Señales, efectos y operaciones sobre el estado. Véase [Pulses y cinco alternativas reactivas](PULSES-Y-ALTERNATIVAS.md). | Suscripción a VNodes, parche y limpieza al desmontar. |
+| `forms` | `unfilled`: valores, validación, limpieza, formateo y envío. Véase la [propuesta de eventos del formulario](#eventos-del-formulario). | Directivas, enlace con los controles y suscripción de la vista al estado. |
+| `money` | `numeraire`: cálculo, lectura y formateo de importes. | La directiva `v-money` y su enlace al campo. |
 | `translate` | Diccionarios, selección de idioma, búsqueda e interpolación. | La directiva `v-t` y la actualización de la vista. |
 | `suspense` | Sin una pieza independiente en el módulo actual. | El componente completo: vista de carga, vista de error y actualización del VNode anfitrión. |
 | `jsx-runtime`, `jsx-dev-runtime` | Sin una pieza independiente en estas entradas. | Las fábricas y los tipos JSX que producen los descriptores de cada motor. |
@@ -295,44 +295,61 @@ El DOM ligero del `tree-adapter`, `NodeRuntime` y `ServerStorage` son independie
 
 Fuentes de Valyrian.js en `4b104349`: [entradas del build](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/source.js), [árbol de Node](https://api.github.com/repos/Masquerade-Circus/valyrian.js/git/trees/fe29f4d33df60e064037800730106ecc78eb002c?recursive=1), [`tree-adapter`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/node/utils/tree-adapter.ts), [`NodeRuntime`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/node/runtime.ts), [`request`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/request/index.ts) y [`router`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/router/index.ts).
 
+<a id="paquete-compartido-de-node"></a>
+
+### Paquete compartido de Node
+
+`NodeRuntime`, `ServerStorage` y el DOM ligero de `tree-adapter` se agrupan en un solo paquete llamado `noderuntime`. `NodeRuntime` abre el ámbito de ejecución y usa `tree-adapter` para crear el documento. `ServerStorage` guarda valores en memoria asociados a ese ámbito cuando está activo. Esas dependencias quedan dentro del paquete y las tres piezas se publican con una sola versión.
+
+El paquete puede ofrecer una entrada como `noderuntime/dom` para parsear, manipular y serializar HTML sin abrir un contexto de ejecución. El subpath sigue siendo tentativo. Los conversores que generan llamadas a `v(...)` y la fachada que instala globales y renderiza vistas permanecen en la integración de Valyrian.js. Axiu reutilizaría el paquete desde su futura entrada de servidor y mantendría su propio renderizador SSR.
+
+En el orden de publicación, `noderuntime` va después del paquete de `utils`, porque `tree-adapter` usa `isString`, y antes de la versión de `valyrian.js` que lo integre. No se publicarán `treebridge` ni `serverstorage` por separado en este lote.
+
+<a id="contexto-compartido-entre-paquetes"></a>
+
+### Contexto compartido entre paquetes
+
+En la [implementación actual de `context` en Valyrian.js](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/context/index.ts), `NODE_CONTEXT_STORE_KEY` identifica el mapa completo dentro de `sessionStorage.store`. El `Symbol` creado por `createContextScope()` identifica una entrada del mapa. Dos llamadas a `createContextScope()` con el mismo nombre producen símbolos distintos.
+
+La propuesta de extracción permite compartir ambas claves de forma explícita. Los nombres de API del ejemplo son tentativos:
+
+```ts
+const context = createContext({ storeKey: "__valyrian_context_values__" })
+const locale = context.createSharedScope<string>("mi-app:locale")
+```
+
+- **Clave del almacén.** `storeKey` permite que dos instancias de `context` busquen el mismo mapa en Node. Ambas deben acceder al mismo almacenamiento activo. Una ejecución de `NodeRuntime.run()` por solicitud mantiene los mapas separados entre solicitudes, aunque coincidan `storeKey` y el nombre del ámbito.
+- **Clave de la entrada.** `createSharedScope()` usaría `Symbol.for(nombre)` para que los paquetes puedan reconstruir el mismo símbolo sin intercambiar el objeto de ámbito. El nombre debe incluir un prefijo acordado, como `mi-app:`, para evitar colisiones. Los consumidores también deben acordar el tipo del valor, que `Symbol.for()` no valida.
+- **Ámbitos privados.** `createContextScope()` conservaría `Symbol()` para que dos ámbitos privados con el mismo nombre sigan separados.
+- **Mapa del navegador.** Cada copia del módulo crea hoy su propio mapa. Si dos copias deben compartir valores, necesitan además el mismo mapa. Queda por elegir entre pasarles un `Map` común desde la aplicación y usar un registro compartido mediante `globalThis` en el mismo entorno de ejecución.
+
+<a id="eventos-del-formulario"></a>
+
+### Eventos del formulario y directivas
+
+El lote incluye `unfilled`, el paquete de `forms`. `FormStore` conservaría los valores, la validación y el envío sin depender de PulseStore, directivas ni DOM. En la API propuesta, `subscribe(listener)` registra un listener y devuelve la función para desuscribirlo. Cada aviso incluye un objeto con `type` y los datos de la transición. El listener recibe el aviso después del cambio y puede leer el estado actualizado en `FormStore`.
+
+| `type` | Datos adicionales | Cuándo se notifica |
+| --- | --- | --- |
+| `field:changed` | `field: string` | Después de guardar el valor limpio del campo. |
+| `validated` | `valid: boolean` | Después de guardar el resultado de `validate()` o cuando la validación impide el envío. |
+| `submit:started` | Ninguno | Después de validar y establecer `isInflight` en `true`. |
+| `submit:finished` | `success: boolean` | Al terminar el envío, con el resultado registrado e `isInflight` en `false`. |
+| `reset` | Ninguno | Después de restaurar el estado inicial. |
+
+Valyrian.js conservaría `v-form` y `v-field` en su integración. `v-form` cancela el envío nativo y llama a `submit()`. `v-field` lee y formatea el valor del campo y llama a `setField()` al editarlo. El adaptador se suscribe a `FormStore` y actualiza un único `createPulse()` que las vistas leen al consultar el formulario. Así, Pulses avisa a la vista sin guardar una segunda copia del estado. La integración retira la suscripción al desmontar. El adaptador puede ignorar el tipo de evento, mientras que una directiva puede usar `field` para identificar qué campo se editó. Axiu podría adaptar el mismo `FormStore` a `ax-form` y `ax-field` con su propio mecanismo de actualización.
+
+Referencias de Valyrian.js en `4b104349`: [`forms` y sus directivas](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/forms/index.ts) y [`createPulse()`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/pulses/index.ts).
+
 <a id="separacion-y-publicacion-de-modulos"></a>
 
 ### Separación y publicación de módulos
 
-La estrategia propuesta es mantener un solo repositorio de Valyrian.js con workspaces y dar a cada módulo independiente su propio paquete npm y su propia versión. Así se pueden publicar varios paquetes en un lote o actualizar uno por separado. Un repositorio por módulo solo aporta valor cuando cambian los permisos, los responsables o el ciclo de mantenimiento.
+El lote agrupa 15 piezas en 13 paquetes nuevos, incluido el [paquete compartido de Node](#paquete-compartido-de-node). Cada paquete tendrá su propio repositorio público de GitHub y se publicará manualmente directo a `latest` cuando el paquete y sus dependencias estén listos. Un workspace temporal permite probarlos juntos. `valyrian.js` se publicará al final, después de verificar la integración.
 
-El scope de npm es opcional. Para publicar sin scope, consulta la [comparativa de nombres y bibliotecas alternativas](MODULOS-VALYRIAN-NOMBRES.md).
+El código de `flux-store` se usará para mejorar `dragonbinder`, que conserva su nombre como paquete público. Este trabajo no añade un paquete nuevo al lote.
 
-#### Separación y publicación por lote
-
-1. **Extraer la lógica independiente.** Crear un workspace por paquete, por ejemplo, `packages/tasks`, con su propio `package.json`. Automatizar la parte repetible: carpetas, manifiestos y configuración de compilación. En módulos como `router`, `pulses` y `forms`, mover solo la lógica independiente según el inventario y dejar la integración con el motor en Valyrian.js.
-2. **Conservar las rutas de importación vigentes.** Mantener entradas como `valyrian.js/tasks` y hacer que reexporten el paquete nuevo, sin duplicar la implementación. Cada paquete declara las dependencias que necesita para funcionar fuera del repositorio.
-3. **Verificar los paquetes antes de publicar el primero.** Compilar, ejecutar las pruebas y generar los `.tgz` con `npm pack`. Instalarlos en un proyecto limpio fuera del workspace. Si varios paquetes nuevos dependen entre sí, instalar juntos sus tarballs para comprobar los exports, los tipos y las dependencias sin los enlaces locales del monorepo.
-4. **Publicar en orden de dependencias.** Usar una lista explícita de tarballs revisados. Publicar primero las dependencias y al final la versión de `valyrian.js` que las reexporta. La etiqueta `next` permite verificar la instalación desde npm sin cambiar `latest`. La publicación por lote no es atómica. Si falla, comprobar qué versiones llegaron al registro y reanudar con las que falten. npm no permite volver a publicar la misma combinación de nombre y versión.
-
-#### Pasos mínimos para un solo módulo
-
-`tasks` es el piloto recomendado: su implementación no importa el motor. El mismo flujo sirve para publicar un paquete desde el workspace o desde su propio repositorio.
-
-1. **Separar.** Mover la implementación y sus pruebas. Declarar las dependencias reales del paquete y conservar la reexportación en Valyrian.js cuando corresponda.
-2. **Preparar.** Definir `name`, `version`, `exports`, tipos, licencia y `files` en `package.json`. Generar JavaScript y declaraciones TypeScript. Mantener ESM y CommonJS donde las entradas vigentes los ofrezcan.
-3. **Empaquetar y probar.** Revisar el contenido con `npm pack --dry-run`, generar el tarball con `npm pack` e instalarlo fuera del repositorio. Importar la API pública y probar una operación real, como ejecutar una tarea y comprobar su resultado.
-4. **Publicar y comprobar.** Publicar el mismo tarball que se probó bajo un scope autorizado. Instalar desde npm la versión exacta y comprobarla antes de mover `latest`.
-
-Ejemplo de publicación para un paquete público, con nombre y versión ilustrativos:
-
-```sh
-npm publish ./tu-scope-tasks-0.1.0.tgz --access public --tag next
-npm view @tu-scope/tasks@0.1.0 version
-```
-
-`npm view` confirma que la versión está en el registro. Después de probar su instalación desde npm, promoverla si será la versión recomendada:
-
-```sh
-npm dist-tag add @tu-scope/tasks@0.1.0 latest
-```
-
-Fuentes de npm: [workspaces](https://docs.npmjs.com/cli/v11/using-npm/workspaces), [`npm pack`](https://docs.npmjs.com/cli/v11/commands/npm-pack), [`npm publish`](https://docs.npmjs.com/cli/v11/commands/npm-publish) y [`npm dist-tag`](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag).
+La [guía de publicación del lote](PUBLICACION-PAQUETES-VALYRIAN.md) detalla la plantilla, los artefactos CommonJS, ESM y UMD, el flujo con `release-it` y las comprobaciones antes de publicar cada paquete.
 
 <a id="optimizacion-interna-del-motor"></a>
 

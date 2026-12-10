@@ -1,39 +1,66 @@
 # Nombres npm y alternativas para los módulos de Valyrian.js
 
-Esta nota registra el alcance y los nombres propuestos para los paquetes sin scope de Valyrian.js. El [inventario de módulos independientes](CAPACIDADES.md#modulos-independientes-del-framework) describe el corte de cada pieza. Para extraer, probar y publicar un paquete, consulta el [procedimiento de publicación](CAPACIDADES.md#separacion-y-publicacion-de-modulos).
+Esta nota registra el alcance y los nombres elegidos para los paquetes sin scope de Valyrian.js. El [inventario de módulos independientes](CAPACIDADES.md#modulos-independientes-del-framework) describe el corte de cada pieza. Para extraer, probar y publicar el lote, consulta la [guía de publicación](PUBLICACION-PAQUETES-VALYRIAN.md).
 
 <a id="alcance-y-nombres-propuestos"></a>
 
-## Alcance y nombres propuestos
+## Alcance y nombres elegidos
 
-La selección incluye **14 módulos y helpers**. Cuando la tabla muestra dos nombres, ambos siguen como candidatos.
+La selección abarca **16 módulos y helpers**: 15 piezas se agrupan en 13 paquetes npm nuevos y el código de `flux-store` se aprovechará para mejorar el paquete existente `dragonbinder`.
 
-| Módulo o helper | Nombre propuesto |
+| Módulo o helper | Nombre elegido |
 | --- | --- |
-| `tasks` | `taskqueue` / `taskturn` |
-| `request` | `waylane` |
-| `context` | `scopebag` / `scopebinder` |
-| `query` | `querypocket` / `queryonce` |
-| `network` | `websignal` / `netsignal` |
-| `offline` | `cryoqueue` / `riplay-queue` |
-| `utils` | `valuebox` / `valueworks` |
-| `router` | `routefold` / `routeweave` |
-| `flux-store` | `fluxloom` |
-| `translate` | `localefill` |
-| `tree-adapter` | `treebridge` |
-| `NodeRuntime` | `noderuntime` |
-| `ServerStorage` | `serverstorage` |
-| `native-store` | `tabstore` |
+| `tasks` | `cued` |
+| `request` | `ferre` |
+| `context` | `entrusted` |
+| `query` | `reclaimer` |
+| `network` | `netsignal` |
+| `offline` | `doover` |
+| `utils` | `kitbag` |
+| `router` | `elvenpath` |
+| `flux-store` | `dragonbinder` (paquete existente) |
+| `translate` | `glossarium` |
+| `NodeRuntime`, `ServerStorage` y DOM ligero de `tree-adapter` | [`noderuntime`](CAPACIDADES.md#paquete-compartido-de-node) |
+| `native-store` | `staytuned` |
+| `forms` | [`unfilled`](CAPACIDADES.md#eventos-del-formulario) |
+| `money` | `numeraire` |
+
+Las tres piezas de Node compartirán paquete y versión. `treebridge` y `serverstorage` se conservan como propuestas anteriores de nombre, sin publicación separada en el alcance vigente.
+
+`dragonbinder` conserva su nombre como paquete público. `mutatio` queda como propuesta descartada. Está por definir qué partes de `flux-store` se incorporarán a `dragonbinder`.
 
 **Fuera del alcance:** `redux-devtools`, `pulses`, `inline`, `icons`, el generador de service worker de Node (`node/utils/sw`) y el módulo `sw` que administra el worker desde la página.
 
-**Por definir:** todavía no se ha decidido si `forms` y `money` se incluyen.
+El nombre elegido para un paquete independiente de [`pulses`](PULSES-Y-ALTERNATIVAS.md) es `pulsestore`. Esta elección no incorpora el módulo al lote vigente y la disponibilidad del nombre sigue sin verificarse.
 
-**Validación de nombres:** esta selección no cuenta con una nueva revisión completa en npm y GitHub. En la revisión anterior aparecieron homónimos públicos de `tabstore` en GitHub, y npm ya tenía un paquete llamado `node-runtime`, parecido a `noderuntime`. Esos hallazgos sirven para revisar posibles confusiones antes de elegir el nombre definitivo.
+**Validación de nombres:** falta revisar los 13 nombres nuevos en npm y GitHub antes de publicar. En la revisión anterior, npm ya tenía un paquete llamado `node-runtime`, parecido a `noderuntime`.
+
+## Comparativa de los paquetes elegidos
+
+La tabla compara los 13 paquetes nuevos y la mejora prevista de `dragonbinder` con bibliotecas públicas. Parte del código de Valyrian.js y distingue las capacidades actuales de lo que queda por trasladar o integrar. Las diferencias se refieren a la combinación de funciones de cada API, sin atribuirles exclusividad.
+
+| Paquete previsto | Paquetes públicos parecidos | Qué distingue al paquete previsto |
+| --- | --- | --- |
+| **`cued`** · Tareas | [`p-queue`](https://registry.npmjs.org/p-queue) controla la concurrencia de una cola de promesas. [`rxjs`](https://registry.npmjs.org/rxjs) permite expresar políticas similares con operadores sobre flujos. | Una instancia de `Task` reúne **estrategia de ejecución, cancelación cooperativa con `AbortSignal`, estado observable y último resultado**. Cada tarea puede usar `takeLatest`, `enqueue`, `drop` o `restartable`. |
+| **`entrusted`** · Contexto | [`cls-hooked`](https://registry.npmjs.org/cls-hooked) propaga valores entre operaciones asíncronas en Node. [`@opentelemetry/context-async-hooks`](https://registry.npmjs.org/@opentelemetry%2Fcontext-async-hooks) propaga contexto asíncrono para instrumentación. | Su API ofrece **claves tipadas y reemplazos temporales con restauración** para valores de aplicación como el idioma o un cliente HTTP. En el código actual, el aislamiento por solicitud en Node depende del almacenamiento que aporta el runtime. |
+| **`kitbag`** · Utilidades | [`lodash-es`](https://registry.npmjs.org/lodash-es) y [`radash`](https://registry.npmjs.org/radash) son colecciones amplias de utilidades de JavaScript. | Se centra en **leer, modificar y comprobar valores estructurados**. Combina acceso por ruta, comparación de cambios, validadores y copia profunda que puede descongelar el resultado. La copia y el congelado permiten decidir cómo tratar las instancias de clases. |
+| **`numeraire`** · Importes monetarios | [`dinero.js`](https://registry.npmjs.org/dinero.js) modela importes y moneda para hacer cálculos. [`currency.js`](https://registry.npmjs.org/currency.js) combina aritmética y formato monetario. | Une **aritmética en unidades menores, lectura tolerante de texto localizado y formato con `Intl`**. La escala del importe y la precisión mostrada se configuran por separado. En el código actual, la moneda se indica al formatear y la escala se pasa a las conversiones. |
+| **`netsignal`** · Red | [`offline-js`](https://registry.npmjs.org/offline-js) detecta caídas de conexión. [`network-information`](https://registry.npmjs.org/network-information) expone datos de la conexión del navegador. | Reúne **eventos de conexión y desconexión, datos de conexión cuando están disponibles y un nivel de señal derivado**. Permite inyectar el entorno para pruebas. El estado viene del navegador y la calidad se estima con los datos que este expone. |
+| **`staytuned`** · Almacenamiento nativo | [`@nanostores/persistent`](https://registry.npmjs.org/@nanostores%2Fpersistent) persiste y sincroniza stores de Nano Stores. [`store2`](https://registry.npmjs.org/store2) ofrece una API sobre Web Storage. | Tiene **su propia API de store**, permite elegir `localStorage` o `sessionStorage` y registra instancias por ID con reutilización opcional. Con `localStorage` sincroniza cambios entre pestañas. En SSR, el registro puede quedar asociado a la solicitud. |
+| **`noderuntime`** · Runtime, almacenamiento y DOM ligero | [`jsdom`](https://registry.npmjs.org/jsdom) y [`happy-dom`](https://registry.npmjs.org/happy-dom) implementan APIs del navegador en Node. [`linkedom`](https://registry.npmjs.org/linkedom) es un referente para el DOM ligero. | Su foco es **dar a una operación de SSR su propio documento y almacenamiento en memoria**. Usa `AsyncLocalStorage` para que las APIs accedan al entorno activo mientras avanza el trabajo asíncrono. El framework aporta el renderizador. |
+| **`ferre`** · Cliente HTTP | [`ky`](https://registry.npmjs.org/ky) y [`ofetch`](https://registry.npmjs.org/ofetch) ofrecen clientes sobre `fetch` con opciones reutilizables. | Combina **URL base, resolución de URLs según el entorno, métodos permitidos por instancia y un cliente activo por solicitud en SSR**. La lista de métodos se aplica antes de enviar la petición. Véanse los [clientes HTTP por ámbito](#clientes-http-por-ambito). |
+| **`elvenpath`** · Router | [`page`](https://registry.npmjs.org/page) lleva al navegador un estilo de middleware inspirado en Express. [`universal-router`](https://registry.npmjs.org/universal-router) resuelve rutas anidadas en navegador y servidor. | Su propuesta se centra en **montar subrouters bajo prefijos y componer su middleware con el del router padre**. La extracción podría llevar esa composición y el contexto de navegación a distintos frameworks, cada uno con su integración de renderizado. |
+| **`dragonbinder`** · Store Flux (paquete existente) | [`alt`](https://registry.npmjs.org/alt) implementa Flux. [`vuex`](https://registry.npmjs.org/vuex) es un paralelo de `flux-store` por `dispatch`, `commit`, acciones y mutaciones. | La mejora partirá del código de `flux-store`, que reúne **submódulos de estado, acciones, mutaciones, getters y eventos**. Estas capacidades describen el código de origen. Aún queda por definir cuáles se incorporarán a `dragonbinder`. |
+| **`glossarium`** · Traducción | [`rosetta`](https://registry.npmjs.org/rosetta) es el más cercano por diccionarios, selección de idioma e interpolación. [`i18next`](https://registry.npmjs.org/i18next) cubre más funciones de internacionalización. | Mantiene una API pequeña para **buscar por ruta e interpolar `{variables}`**, con una estrategia configurable para guardar el idioma y un idioma activo por solicitud en SSR. Frente a Rosetta, el contraste está sobre todo en cómo se resuelve el idioma dentro del contexto de la aplicación. |
+| **`unfilled`** · Formularios | [`final-form`](https://registry.npmjs.org/final-form) gestiona estado de formularios mediante suscripciones. [`@tanstack/form-core`](https://registry.npmjs.org/@tanstack%2Fform-core) ofrece un núcleo tipado independiente de la interfaz. | Combina **validación con JSON Schema, dos transformaciones por campo y el ciclo de envío**. `clean` convierte la entrada al valor que guarda el formulario y `format` lo prepara para mostrarlo. La extracción prevista expone ese flujo sin Pulses ni directivas. |
+| **`reclaimer`** · Consultas | [`@tanstack/query-core`](https://registry.npmjs.org/@tanstack%2Fquery-core) también ofrece caché, invalidación y mutaciones. [`swr`](https://registry.npmjs.org/swr) ofrece caché y revalidación mediante hooks de React. | Propone una **API imperativa con objetos para consultas y mutaciones**, caché por clave, deduplicación de solicitudes en curso y persistencia opcional mediante `staytuned`. Frente a TanStack Query, el contraste está en reunir esa combinación en una API más acotada. |
+| **`doover`** · Operaciones sin conexión | [`workbox-background-sync`](https://registry.npmjs.org/workbox-background-sync) reenvía peticiones HTTP fallidas desde un *service worker*. [`@redux-offline/redux-offline`](https://registry.npmjs.org/@redux-offline%2Fredux-offline) encola efectos ligados a acciones de Redux. | **Encola operaciones de aplicación** con tipo y datos, y las ejecuta con el handler que define la aplicación. Persiste operaciones pendientes y fallidas, escucha la reconexión y ofrece espera progresiva configurable y reintentos manuales. |
 
 ## Comparativa anterior
 
 Las tablas siguientes conservan la investigación anterior sobre nombres y bibliotecas alternativas. Esa comparación abarcó más piezas que el alcance vigente. El **9 de diciembre de 2026**, el registro público de npm respondió `404` para los candidatos exactos de esas tablas. El resultado no reserva un nombre, no garantiza que npm lo acepte y no se extiende a los candidatos nuevos de la selección actual.
+
+En esa revisión aparecieron homónimos públicos de `tabstore` en GitHub. `tabstore` era un candidato anterior para `native-store`.
 
 ## Módulos independientes
 
@@ -140,3 +167,4 @@ La consulta de nombres exactos en npm y las comprobaciones puntuales de variante
 
 - [Inventario de módulos](CAPACIDADES.md#modulos-independientes-del-framework) y código de Valyrian.js en `4b104349`: [`tasks`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/tasks/index.ts), [`request`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/request/index.ts), [`offline`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/offline/index.ts) y [`NodeRuntime`](https://raw.githubusercontent.com/Masquerade-Circus/valyrian.js/4b1043497c45b2c588a90ec975a5be773c1c53e4/lib/node/runtime.ts).
 - Registro público de npm, consultado por nombre exacto, por ejemplo, [`taskrail`](https://registry.npmjs.org/taskrail). Para la comparación se consultaron los metadatos y README publicados, entre ellos [`p-queue`](https://registry.npmjs.org/p-queue), [`ky`](https://registry.npmjs.org/ky), [`@tanstack/query-core`](https://registry.npmjs.org/@tanstack%2Fquery-core), [`workbox-background-sync`](https://registry.npmjs.org/workbox-background-sync), [`node-localstorage`](https://registry.npmjs.org/node-localstorage) y [`favicons`](https://registry.npmjs.org/favicons).
+- Los enlaces al registro de npm en la [comparativa de los paquetes elegidos](#comparativa-de-los-paquetes-elegidos) se comprobaron para identificar las bibliotecas públicas. Esa comprobación no valida la disponibilidad de los nombres elegidos ni el comportamiento de las futuras extracciones.
